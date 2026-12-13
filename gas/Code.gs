@@ -315,7 +315,11 @@ function recordTriggerQuotaUsage_(runSec, mainCnt, subCnt) {
     if (lastRow >= 2) {
       var vals = sh.getRange(2, 1, lastRow - 1, QUOTA_LOG_HEADERS.length).getValues();
       for (var i = vals.length - 1; i >= 0; i--) {
-        if (String(vals[i][0] || '').slice(0, 10) === todayVn) {
+        var cv = vals[i][0];
+        var cellDay = (cv instanceof Date)
+          ? fmtDateTz_(cv, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd')
+          : String(cv || '').trim().slice(0, 10);
+        if (cellDay === todayVn) {
           targetRow = i + 2;
           runs = Number(vals[i][1] || 0);
           usedSec = Number(vals[i][2] || 0);
@@ -334,7 +338,7 @@ function recordTriggerQuotaUsage_(runSec, mainCnt, subCnt) {
     var remMin = Math.max(0, Math.round(((QUOTA_DAILY_LIMIT_SEC - usedSec) / 60) * 10) / 10);
     var pctUsed = Math.min(100, Math.round((usedSec / QUOTA_DAILY_LIMIT_SEC) * 1000) / 10);
 
-    var rowVals = [todayVn, runs, usedSec, usedMin, remMin, pctUsed, mTot, sTot, runSec, nowVn];
+    var rowVals = ["'" + todayVn, runs, usedSec, usedMin, remMin, pctUsed, mTot, sTot, runSec, nowVn];
     if (targetRow > 0) {
       sh.getRange(targetRow, 1, 1, QUOTA_LOG_HEADERS.length).setValues([rowVals]);
     } else {
