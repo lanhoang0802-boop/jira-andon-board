@@ -1,0 +1,1529 @@
+/**
+ * ============================================================================
+ * JIRA LIVE OPERATIONS ANDON BOARD — GOOGLE APPS SCRIPT BACKEND (gas/Code.gs)
+ * ============================================================================
+ * Mirrors C:\PY\JiraAndonBoard\jira_sync.py with 100% rule parity:
+ *   - Vietnam time (Asia/Ho_Chi_Minh, UTC+7) board date ranges
+ *   - Auto-converted Europe/Oslo (CET/CEST) Jira JQL timestamps
+ *   - Smart Fetch & Merge (fingerprint diff skips unchanged issues)
+ *   - Scheduled 1-minute live delta sync (updated >= "-5m" for Main & IN subtasks)
+ *   - 3 Core KPIs + 4 Bounded Status Buckets (Red / Yellow / Green / Blue)
+ *   - Closed Without Reply sub-tab (excluded from SLA stats, logged for review)
+ *   - Photo-only Fixing Speed (Jira Basic+HDR+Credit when closed; QS photo est when open)
+ *   - LockService concurrency protection for multi-user teams
+ *
+ * REQUIRED SCRIPT PROPERTIES (Project Settings -> Script Properties):
+ *   JIRA_BASE_URL   = https://kolbiss.jira.com
+ *   JIRA_EMAIL      = lanhoang0802@gmail.com
+ *   JIRA_API_TOKEN  = <your Jira API token>
+ *   SPREADSHEET_ID  = 1YMMCCF4CUniIRaE_1fO5x8zHI3heoX6EbMF6WYRpLOM
+ * ============================================================================
+ */
+
+var DEFAULT_SPREADSHEET_ID = '1YMMCCF4CUniIRaE_1fO5x8zHI3heoX6EbMF6WYRpLOM';
+var SHEET_ISSUES = 'Andon_Issues';
+var SHEET_META = 'Andon_Meta';
+
+var FIELD_CLIENT_TAG = 'customfield_10602';
+var FIELD_ASSESSMENT = 'customfield_14300';
+var FIELD_DEADLINE = 'customfield_10701';
+var FIELD_LOCAL_STORAGE = 'customfield_11402';
+var FIELD_OUTPUT_BASIC = 'customfield_15652';
+var FIELD_OUTPUT_HDR = 'customfield_15653';
+var FIELD_OUTPUT_CREDIT = 'customfield_11502';
+
+var SLA_CLIENT_REPLY_SEC = 1800; // 30m
+var SLA_QS_TABLE_SEC = 600;      // 10m
+var SLA_FIXING_SPEED_SEC = 420;  // 7m / output
+
+var WARN_CLIENT_REPLY_SEC = Math.round(SLA_CLIENT_REPLY_SEC * 0.70); // 21m
+var WARN_QS_TABLE_SEC = Math.round(SLA_QS_TABLE_SEC * 0.70);         // 7m
+var WARN_FIXING_SPEED_SEC = 300;                                     // 5m/o
+
+var ISSUE_HEADERS = [
+  'key', 'role', 'project', 'issuetype', 'summary', 'status', 'client_tag',
+  'assessment_points', 'labels', 'assignee', 'created_utc', 'updated_utc',
+  'resolved_utc', 'deadline', 'local_storage', 'output_basic', 'output_hdr',
+  'output_credit', 'linked_keys_json', 'comments_json', 'history_json',
+  'description', 'synced_utc'
+];
+
+var OPERATOR_NAME_RE = /(?:@(?:wa|wo|wi|m|l|f|e|stt|sky|sqard|qam|pm|ctl|c)\s*-|\b(?:tl\s*qs|stl\s*qs|atl\s*qs|sqard\s*-|qam\s*-|ojs-[ivx]+|so-[ivx]+|op-[ivx]+|vo-[ivx]+|os-[ivx]+)\b|^(?:wa|wo|wi|m|l|f|e|stt|sky)\s*-\s*[a-z])/i;
+var NON_PHOTO_SERVICE_RE = /\b(?:virtual\s*staging|vs|3d[\s\-]*credit|2d|3d|floor\s*plan|site\s*plan|video|film|matterport|360|fp)\b/i;
+var PHOTO_UNIT_QTY_RE = /(\d+(?:\.\d+)?)\s*(?:basic(?:s)?|hdr(?:s)?|photo(?:\s*credit)?(?:s)?|img(?:s)?|image(?:s)?|pic(?:s)?|dusk|twilight)/gi;
+
+// ============================================================================
+// WEB APP ENTRY POINT (GET — zero CORS preflight from GitHub Pages)
+// ============================================================================
+function doGet(e) {
+  var params = (e && e.parameter) ? e.parameter : {};
+  var action = (params.action || 'andon').toLowerCase();
+  try {
+    if (action === 'health' || action === 'status') {
+      var meta = readMetaMap_();
+      return jsonOut_({
+        ok: true,
+        status: meta.last_sync_status || 'Ready',
+        last_sync_utc: meta.last_sync_utc || null,
+        error: meta.last_error || null
+      });
+    }
+
+    if (action === 'merge' || action === 'sync') {
+      var modeM = (params.mode || 'daily').toLowerCase();
+      var resM = withSyncLock_(function() {
+        var r = resolvePeriodDates_(modeM, params.start, params.end);
+        return fetchAndMergeRange_(r.start, r.end, params.force === '1');
+      });
+      return jsonOut_({ ok: true, sync_result: resM });
+    }
+
+    if (action === 'delta') {
+      var resD = withSyncLock_(function() {
+        return syncRecentDelta_(5);
+      });
+      return jsonOut_({ ok: true, sync_result: resD });
+    }
+
+    // Default: action === 'andon'
+    var mode = (params.mode || 'daily').toLowerCase();
+    var autoFetch = params.auto !== '0';
+    var payload = buildAndonPayload_(mode, params.start, params.end, autoFetch);
+    return jsonOut_(payload);
+  } catch (err) {
+    return jsonOut_({
+      ok: false,
+      error: String(err && err.message ? err.message : err)
+    });
+  }
+}
+
+function jsonOut_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+// ============================================================================
+// ONE-CLICK SETUP & BACKGROUND SCHEDULED TRIGGERS (Run inside Apps Script UI)
+// ============================================================================
+function setupAutoSyncTrigger() {
+  // Remove existing triggers for scheduledDeltaSync to avoid duplicates
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'scheduledDeltaSync') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  ScriptApp.newTrigger('scheduledDeltaSync')
+    .timeBased()
+    .everyMinutes(1)
+    .create();
+  ensureSheets_();
+  Logger.log('Auto-sync trigger created: scheduledDeltaSync every 1 minute.');
+}
+
+function scheduledDeltaSync() {
+  withSyncLock_(function() {
+    var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+    var meta = readMetaMap_();
+    var lastDay = meta.last_daily_seed_vn || '';
+    if (lastDay !== todayVn) {
+      fetchAndMergeRange_(todayVn, todayVn, false);
+      writeMeta_('last_daily_seed_vn', todayVn);
+    }
+    return syncRecentDelta_(5);
+  });
+}
+
+function initialBackfillMonth() {
+  ensureSheets_();
+  var r = resolvePeriodDates_('month', null, null);
+  var res = fetchAndMergeRange_(r.start, r.end, false);
+  Logger.log('Initial Month Backfill complete: ' + JSON.stringify(res));
+  return res;
+}
+
+// ============================================================================
+// CONFIG & LOCK HELPERS
+// ============================================================================
+function getConfig_() {
+  var props = PropertiesService.getScriptProperties();
+  var baseUrl = (props.getProperty('JIRA_BASE_URL') || 'https://kolbiss.jira.com').replace(/\/+$/, '');
+  var email = props.getProperty('JIRA_EMAIL') || '';
+  var token = props.getProperty('JIRA_API_TOKEN') || '';
+  var ssId = props.getProperty('SPREADSHEET_ID') || DEFAULT_SPREADSHEET_ID;
+  if (!email || !token) {
+    throw new Error('Missing JIRA_EMAIL or JIRA_API_TOKEN in Apps Script -> Project Settings -> Script Properties.');
+  }
+  return { baseUrl: baseUrl, email: email, token: token, ssId: ssId };
+}
+
+function withSyncLock_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(3000)) {
+    return { ok: false, locked: true, error: 'Another user is currently syncing. Please wait a few seconds.' };
+  }
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ============================================================================
+// GOOGLE SHEET STORAGE LAYER
+// ============================================================================
+function getSpreadsheet_() {
+  var cfg = getConfig_();
+  return SpreadsheetApp.openById(cfg.ssId);
+}
+
+function ensureSheets_() {
+  var ss = getSpreadsheet_();
+  var shIssues = ss.getSheetByName(SHEET_ISSUES);
+  if (!shIssues) {
+    shIssues = ss.insertSheet(SHEET_ISSUES);
+    shIssues.appendRow(ISSUE_HEADERS);
+    shIssues.setFrozenRows(1);
+  } else if (shIssues.getLastRow() === 0) {
+    shIssues.appendRow(ISSUE_HEADERS);
+    shIssues.setFrozenRows(1);
+  }
+  var shMeta = ss.getSheetByName(SHEET_META);
+  if (!shMeta) {
+    shMeta = ss.insertSheet(SHEET_META);
+    shMeta.appendRow(['key', 'value']);
+    shMeta.setFrozenRows(1);
+  }
+  return { shIssues: shIssues, shMeta: shMeta };
+}
+
+function readMetaMap_() {
+  var sheets = ensureSheets_();
+  var sh = sheets.shMeta;
+  var lastRow = sh.getLastRow();
+  var out = {};
+  if (lastRow < 2) return out;
+  var vals = sh.getRange(2, 1, lastRow - 1, 2).getValues();
+  for (var i = 0; i < vals.length; i++) {
+    if (vals[i][0]) out[String(vals[i][0])] = String(vals[i][1] || '');
+  }
+  return out;
+}
+
+function writeMeta_(k, v) {
+  var sheets = ensureSheets_();
+  var sh = sheets.shMeta;
+  var lastRow = sh.getLastRow();
+  if (lastRow >= 2) {
+    var keys = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (var i = 0; i < keys.length; i++) {
+      if (String(keys[i][0]) === k) {
+        sh.getRange(i + 2, 2).setValue(String(v));
+        return;
+      }
+    }
+  }
+  sh.appendRow([k, String(v)]);
+}
+
+function readAllIssuesMap_() {
+  var sheets = ensureSheets_();
+  var sh = sheets.shIssues;
+  var lastRow = sh.getLastRow();
+  var map = {};
+  if (lastRow < 2) return map;
+  var rows = sh.getRange(2, 1, lastRow - 1, ISSUE_HEADERS.length).getValues();
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var key = String(r[0] || '').trim();
+    if (!key) continue;
+    map[key] = {
+      _rowNum: i + 2,
+      key: key,
+      role: String(r[1] || ''),
+      project: String(r[2] || ''),
+      issuetype: String(r[3] || ''),
+      summary: String(r[4] || ''),
+      status: String(r[5] || ''),
+      client_tag: String(r[6] || ''),
+      assessment_points: String(r[7] || ''),
+      labels: String(r[8] || ''),
+      assignee: String(r[9] || ''),
+      created_utc: String(r[10] || ''),
+      updated_utc: String(r[11] || ''),
+      resolved_utc: String(r[12] || ''),
+      deadline: String(r[13] || ''),
+      local_storage: String(r[14] || ''),
+      output_basic: r[15] === '' || r[15] === null ? null : Number(r[15]),
+      output_hdr: r[16] === '' || r[16] === null ? null : Number(r[16]),
+      output_credit: r[17] === '' || r[17] === null ? null : Number(r[17]),
+      linked_keys_json: String(r[18] || '[]'),
+      comments_json: String(r[19] || '[]'),
+      history_json: String(r[20] || '[]'),
+      description: String(r[21] || ''),
+      synced_utc: String(r[22] || '')
+    };
+  }
+  return map;
+}
+
+function upsertIssuesToSheet_(records) {
+  if (!records || !records.length) return;
+  var sheets = ensureSheets_();
+  var sh = sheets.shIssues;
+  var existing = readAllIssuesMap_();
+  var toAppend = [];
+
+  for (var i = 0; i < records.length; i++) {
+    var rec = records[i];
+    var rowVals = ISSUE_HEADERS.map(function(h) {
+      var val = rec[h];
+      if (val === null || val === undefined) return '';
+      var s = typeof val === 'string' ? val : val;
+      if (typeof s === 'string' && s.length > 48000) {
+        s = s.slice(0, 48000);
+      }
+      return s;
+    });
+
+    if (existing[rec.key]) {
+      var rNum = existing[rec.key]._rowNum;
+      sh.getRange(rNum, 1, 1, ISSUE_HEADERS.length).setValues([rowVals]);
+    } else {
+      toAppend.push(rowVals);
+      existing[rec.key] = { _rowNum: -1 };
+    }
+  }
+
+  if (toAppend.length) {
+    var startRow = sh.getLastRow() + 1;
+    sh.getRange(startRow, 1, toAppend.length, ISSUE_HEADERS.length).setValues(toAppend);
+  }
+}
+
+// ============================================================================
+// DATE & TIMEZONE HELPERS (Vietnam UTC+7 <-> Europe/Oslo CET/CEST)
+// ============================================================================
+function fmtDateTz_(dt, tz, pattern) {
+  if (!dt) return '';
+  return Utilities.formatDate(dt, tz, pattern);
+}
+
+function parseIsoDate_(isoStr) {
+  if (!isoStr) return null;
+  var s = String(isoStr).trim();
+  if (!s) return null;
+  // Normalize Jira +0100 / +0200 -> +01:00
+  s = s.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  var dt = new Date(s);
+  return isNaN(dt.getTime()) ? null : dt;
+}
+
+function fmtDualTimes_(dt) {
+  if (!dt) return { utc: '', oslo: '', vn: '' };
+  return {
+    utc: dt.toISOString(),
+    oslo: fmtDateTz_(dt, 'Europe/Oslo', 'yyyy-MM-dd HH:mm:ss'),
+    vn: fmtDateTz_(dt, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss')
+  };
+}
+
+function vnDateRangeToOsloJql_(startVn, endVn) {
+  var dtS = new Date(startVn + 'T00:00:00+07:00');
+  var dtE = new Date(endVn + 'T23:59:59+07:00');
+  dtE = new Date(dtE.getTime() + 60000);
+  return {
+    startOslo: fmtDateTz_(dtS, 'Europe/Oslo', 'yyyy-MM-dd HH:mm'),
+    endOslo: fmtDateTz_(dtE, 'Europe/Oslo', 'yyyy-MM-dd HH:mm')
+  };
+}
+
+function resolvePeriodDates_(mode, startArg, endArg) {
+  var now = new Date();
+  var todayVn = fmtDateTz_(now, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  var m = (mode || 'daily').toLowerCase();
+
+  if (m === 'week') {
+    var parts = todayVn.split('-');
+    var base = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    var dow = (base.getDay() + 6) % 7; // Monday = 0
+    var mon = new Date(base.getTime() - dow * 86400000);
+    var monStr = Utilities.formatDate(mon, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    var monLbl = Utilities.formatDate(mon, Session.getScriptTimeZone(), 'MMM dd');
+    var endLbl = Utilities.formatDate(base, Session.getScriptTimeZone(), 'MMM dd');
+    return { start: monStr, end: todayVn, label: 'This Week (' + monLbl + ' – ' + endLbl + ' VN)' };
+  }
+  if (m === 'month') {
+    var p = todayVn.split('-');
+    var firstStr = p[0] + '-' + p[1] + '-01';
+    var mDate = new Date(Number(p[0]), Number(p[1]) - 1, 1);
+    var mLbl = Utilities.formatDate(mDate, Session.getScriptTimeZone(), 'MMMM yyyy');
+    return { start: firstStr, end: todayVn, label: 'This Month (' + mLbl + ' VN)' };
+  }
+  if (m === 'custom' && startArg) {
+    var s = String(startArg).slice(0, 10);
+    var e = String(endArg || todayVn).slice(0, 10);
+    if (e < s) { var tmp = s; s = e; e = tmp; }
+    return { start: s, end: e, label: 'Custom (' + s + ' → ' + e + ' VN)' };
+  }
+  return { start: todayVn, end: todayVn, label: 'Today (' + todayVn + ' VN)' };
+}
+
+function fmtDuration_(sec) {
+  if (sec === null || sec === undefined || isNaN(sec)) return '—';
+  var s = Math.max(0, Math.floor(sec));
+  if (s < 60) return s + 's';
+  var m = Math.floor(s / 60);
+  var r = s % 60;
+  if (m < 60) return m + 'm ' + (r < 10 ? '0' : '') + r + 's';
+  var h = Math.floor(m / 60);
+  var rm = m % 60;
+  return h + 'h ' + (rm < 10 ? '0' : '') + rm + 'm';
+}
+
+// ============================================================================
+// JIRA REST API v3 CLIENT
+// ============================================================================
+function jiraRequest_(method, path, payload) {
+  var cfg = getConfig_();
+  var auth = Utilities.base64Encode(cfg.email + ':' + cfg.token);
+  var opts = {
+    method: method,
+    headers: {
+      'Authorization': 'Basic ' + auth,
+      'Accept': 'application/json',
+      'Content-Type': 'application/json'
+    },
+    muteHttpExceptions: true
+  };
+  if (payload) opts.payload = JSON.stringify(payload);
+  var resp = UrlFetchApp.fetch(cfg.baseUrl + path, opts);
+  var code = resp.getResponseCode();
+  var text = resp.getContentText();
+  if (code >= 400) {
+    throw new Error('Jira HTTP ' + code + ': ' + text.slice(0, 260));
+  }
+  return JSON.parse(text);
+}
+
+function jiraSearchJql_(jql, fields, expand, maxTotal) {
+  var all = [];
+  var token = null;
+  var limit = maxTotal || 1500;
+  while (all.length < limit) {
+    var body = {
+      jql: jql,
+      fields: fields,
+      maxResults: Math.min(100, limit - all.length)
+    };
+    if (expand) body.expand = expand;
+    if (token) body.nextPageToken = token;
+    var data = jiraRequest_('post', '/rest/api/3/search/jql', body);
+    var issues = data.issues || [];
+    for (var i = 0; i < issues.length; i++) all.push(issues[i]);
+    token = data.nextPageToken || null;
+    if (!token || !issues.length) break;
+  }
+  return all;
+}
+
+function jiraFetchFullByKeys_(keys) {
+  if (!keys || !keys.length) return [];
+  var fields = [
+    'summary', 'status', 'issuetype', 'project', 'created', 'updated', 'resolutiondate',
+    'assignee', 'labels', 'description', 'comment', 'issuelinks',
+    FIELD_CLIENT_TAG, FIELD_ASSESSMENT, FIELD_DEADLINE, FIELD_LOCAL_STORAGE,
+    FIELD_OUTPUT_BASIC, FIELD_OUTPUT_HDR, FIELD_OUTPUT_CREDIT
+  ];
+  var results = [];
+  for (var i = 0; i < keys.length; i += 40) {
+    var chunk = keys.slice(i, i + 40);
+    var jql = 'key in (' + chunk.map(function(k) { return '"' + k + '"'; }).join(',') + ')';
+    var batch = jiraSearchJql_(jql, fields, 'changelog', chunk.length);
+    for (var j = 0; j < batch.length; j++) results.push(batch[j]);
+  }
+  return results;
+}
+
+// ============================================================================
+// ADF PARSER (Preserves Bold, Links, Exact Markdown Tables, @Mentions)
+// ============================================================================
+function parseAdf_(node) {
+  if (!node) return '';
+  if (typeof node === 'string') return node;
+  if (Array.isArray(node)) {
+    return node.map(parseAdf_).join('');
+  }
+  if (typeof node !== 'object') return String(node);
+  var t = node.type || '';
+  var content = node.content || [];
+
+  if (t === 'text') {
+    var txt = node.text || '';
+    var marks = node.marks || [];
+    var hasLink = null;
+    var isStrong = false;
+    for (var i = 0; i < marks.length; i++) {
+      if (marks[i].type === 'link' && marks[i].attrs && marks[i].attrs.href) {
+        hasLink = marks[i].attrs.href;
+      } else if (marks[i].type === 'strong') {
+        isStrong = true;
+      }
+    }
+    if (hasLink) return '[' + (txt || 'Link') + '](' + hasLink + ')';
+    if (isStrong && txt.trim()) return '**' + txt + '**';
+    return txt;
+  }
+  if (t === 'hardBreak') return '\n';
+  if (t === 'mention') return (node.attrs && (node.attrs.text || node.attrs.id)) || '@user';
+  if (t === 'inlineCard') {
+    var u = (node.attrs && node.attrs.url) || '';
+    return u ? '[Link](' + u + ')' : '';
+  }
+  if (t === 'mediaSingle' || t === 'mediaGroup') {
+    var mediaNames = [];
+    for (var m = 0; m < content.length; m++) {
+      var ma = (content[m] && content[m].attrs) || {};
+      mediaNames.push(ma.alt || ma.id || 'image');
+    }
+    return '[Attached Image: ' + (mediaNames.join(', ') || 'image') + ']\n';
+  }
+  if (t === 'table') {
+    var rowsMd = [];
+    for (var r = 0; r < content.length; r++) {
+      var row = content[r];
+      if (!row || row.type !== 'tableRow') continue;
+      var cells = [];
+      var rCont = row.content || [];
+      for (var c = 0; c < rCont.length; c++) {
+        var cellTxt = parseAdf_(rCont[c].content || []).trim().replace(/\n+/g, '<br>').replace(/\|/g, '&#124;');
+        cells.push(cellTxt);
+      }
+      rowsMd.push('| ' + cells.join(' | ') + ' |');
+      if (r === 0) {
+        rowsMd.push('| ' + cells.map(function() { return '---'; }).join(' | ') + ' |');
+      }
+    }
+    return rowsMd.join('\n') + '\n';
+  }
+  if (t === 'bulletList' || t === 'orderedList') {
+    var items = [];
+    for (var b = 0; b < content.length; b++) {
+      var itTxt = parseAdf_(content[b]).trim();
+      if (itTxt) items.push(' • ' + itTxt);
+    }
+    return items.join('\n') + '\n';
+  }
+  if (t === 'paragraph' || t === 'heading') {
+    return content.map(parseAdf_).join('') + '\n';
+  }
+  if (t === 'blockquote' || t === 'panel') {
+    return content.map(parseAdf_).join('\n') + '\n';
+  }
+  return content.map(parseAdf_).join('');
+}
+
+// ============================================================================
+// COMMENT CLASSIFICATION & QS TABLE PARSING (Exact Parity with jira_sync.py)
+// ============================================================================
+function stripMediaAndLinks_(text) {
+  return String(text || '')
+    .replace(/\[Attached Image:[^\]]*\]/g, '')
+    .replace(/\[[^\]]*\]\([^\)]*\)/g, '')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function containsOperatorName_(text) {
+  return !!(text && OPERATOR_NAME_RE.test(text));
+}
+
+function isAssessmentTableComment_(body) {
+  return !!(body && (body.indexOf('Assessment Steps') >= 0 || body.indexOf('Assessment information') >= 0));
+}
+
+function classifyCommentOrigin_(authorName, body, jsdPublic) {
+  var nameL = String(authorName || '').trim().toLowerCase();
+  var bodyS = String(body || '').trim();
+  var bodyL = bodyS.toLowerCase();
+  var plainNoMedia = stripMediaAndLinks_(bodyS);
+
+  if (/sysbot|bot|automation|system/.test(nameL)) {
+    return { cat: 'BOT', lbl: 'System Bot' };
+  }
+  if (nameL.indexOf(' qs') >= 0 || /qs$/.test(nameL) || nameL.indexOf('sqard-') >= 0 ||
+      nameL.indexOf('qam -') >= 0 || nameL.indexOf('qam-') >= 0 ||
+      nameL.indexOf('tl qs') >= 0 || nameL.indexOf(' atl') >= 0) {
+    return { cat: 'QS', lbl: 'QS / TL / QA' };
+  }
+
+  var isC = nameL.indexOf('c-') === 0 || nameL.indexOf('c -') === 0 ||
+            nameL.indexOf('*co') >= 0 || nameL.indexOf('* co') >= 0;
+
+  var isSubCount =
+    /^(?:in\s*\d+|\d+\s*in\b|\d+\s*photos?|\d+\s*files?|\d+\s*examples?)\b/.test(bodyL) ||
+    /^\s*\d+\s*in\s*(?:\+\s*\d+\s*examples?)?\s*$/.test(bodyL) ||
+    (bodyS.length <= 20 && /^(?:in\s*)?\d+(?:\s*in)?(?:\s*\+\s*\d+.*)?$/.test(bodyL)) ||
+    (bodyS.length <= 32 && /^(?:in\s*)?\d+\s*(?:in|ph|sk|hdr|basic|vs|fp|vid|img|pic)s?\b(?:\s*[+,\/]\s*\d+\s*[a-z]+)*\s*$/.test(bodyL)) ||
+    bodyL.indexOf('extra order') === 0 ||
+    /^folder\s+contains\s*[:\-]?\s*\d+/.test(bodyL) ||
+    ((bodyL.match(/:\s*\d+\s*=\s*\d+/g) || []).length >= 2);
+
+  if (isC && isSubCount) {
+    return { cat: 'C_SUB_COUNT', lbl: 'C- Sub Count' };
+  }
+  if (isC && (bodyL.indexOf('leveransemelding') === 0 || bodyL.indexOf('her følger en automatisk melding') === 0)) {
+    return { cat: 'C_DELIVERY', lbl: 'C- Delivery Notice' };
+  }
+
+  if (isC && !containsOperatorName_(bodyS)) {
+    if (jsdPublic === true) {
+      return { cat: 'C_CLIENT_ACK', lbl: 'APC Reply to Client' };
+    }
+    if (bodyL.indexOf('dear sir') === 0 || bodyL.indexOf('dear client') === 0 ||
+        bodyL.indexOf('we have received your comment') >= 0) {
+      return { cat: 'C_CLIENT_ACK', lbl: 'APC Reply to Client' };
+    }
+  }
+
+  if (isC) {
+    if (containsOperatorName_(bodyS)) {
+      return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Internal Note (Operator Ref)' };
+    }
+    var internalPats = [
+      'no need assessment', 'description is clear', 'deviation type & total',
+      'free revision', 'already sent comment', 'already sent to client',
+      'clone for phase', 'clone task for phase', '247imagesolution',
+      'hl team', '@here', 'distribute output material', 'c: '
+    ];
+    for (var i = 0; i < internalPats.length; i++) {
+      if (bodyL.indexOf(internalPats[i]) >= 0) {
+        return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Internal Note' };
+      }
+    }
+    if (/^(?:fix|extra)\s+\d{1,2}[:h]\d{2}/.test(bodyL) && bodyS.length < 80) {
+      return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Internal ETA Note' };
+    }
+    if (bodyL.indexOf('extra:') === 0 || bodyL.indexOf('extra ') === 0) {
+      return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Extra Order Note' };
+    }
+    if (plainNoMedia.length < 3) {
+      return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Link / Image Attachment' };
+    }
+    return { cat: 'CLIENT', lbl: 'Client Instruction (Copied by APC)' };
+  }
+
+  if (/ursin production|client|customer/.test(nameL)) {
+    return { cat: 'CLIENT', lbl: 'Client Direct Comment' };
+  }
+  return { cat: 'OPERATOR', lbl: 'Operator / Internal' };
+}
+
+function parseStepDurationSec_(raw) {
+  if (!raw) return null;
+  var s = String(raw).trim().toLowerCase();
+  if (!s || s === '-' || s === '—' || s === '0' || s === 'none' || s === 'n/a') return null;
+  var re = /(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|p|ph|phut|s|sec|secs|second|seconds)\b/gi;
+  var m, total = 0, found = false;
+  while ((m = re.exec(s)) !== null) {
+    found = true;
+    var val = parseFloat(m[1]);
+    var u = m[2].toLowerCase();
+    if (u.indexOf('h') === 0) total += val * 3600;
+    else if (u.indexOf('m') === 0 || u.indexOf('p') === 0) total += val * 60;
+    else if (u.indexOf('s') === 0) total += val;
+  }
+  return found ? total : null;
+}
+
+function parseQsAssessmentTable_(body) {
+  if (!body || (body.indexOf('Assessment Steps') < 0 && body.indexOf('Assessment information') < 0 && body.indexOf('Rejection type') < 0)) {
+    return null;
+  }
+  var lines = String(body).split(/\r?\n/).map(function(l) { return l.trim(); }).filter(function(l) { return l.indexOf('|') === 0; });
+  if (lines.length < 3) return null;
+
+  var splitCols = function(ln) {
+    return ln.replace(/^\|/, '').replace(/\|$/, '').split('|').map(function(c) { return c.trim(); });
+  };
+  var headerCols = splitCols(lines[0]).map(function(c) { return c.toLowerCase(); });
+  var infoIdx = 1, timeIdx = 2, cooIdx = 3;
+  for (var i = 0; i < headerCols.length; i++) {
+    if (headerCols[i].indexOf('assessment information') >= 0 || headerCols[i].indexOf('analysis') >= 0) infoIdx = i;
+    else if (headerCols[i].indexOf('time-spent') >= 0 || headerCols[i].indexOf('time spent') >= 0) timeIdx = i;
+    else if (headerCols[i].indexOf('coo') >= 0 || headerCols[i].indexOf('note') >= 0) cooIdx = i;
+  }
+
+  var totalSec = 0, hasTime = false;
+  var extracted = {
+    rejection_type: '', action: '', quantity_raw: '', quantity_num: null, et: '', labels: '', note_coo: ''
+  };
+
+  for (var r = 1; r < lines.length; r++) {
+    if (/^\|[\s\-:|]+\|$/.test(lines[r])) continue;
+    var cols = splitCols(lines[r]);
+    if (cols.length < 2) continue;
+    var stepL = cols[0].toLowerCase();
+    if (stepL.indexOf('assessment steps') >= 0) continue;
+
+    var infoVal = cols[infoIdx] || '';
+    var timeRaw = cols[timeIdx] || '';
+    var sec = parseStepDurationSec_(timeRaw);
+    if (sec !== null) { hasTime = true; totalSec += sec; }
+
+    if (stepL.indexOf('rejection') >= 0 || stepL.indexOf('deviation') >= 0) {
+      extracted.rejection_type = infoVal.replace(/<br\s*\/?>/gi, ' ').trim();
+    } else if (stepL.indexOf('action') >= 0 || stepL.indexOf('communication') >= 0) {
+      extracted.action = infoVal.replace(/<br\s*\/?>/gi, '\n').trim();
+    } else if (stepL.indexOf('quantity') >= 0) {
+      extracted.quantity_raw = infoVal.replace(/<br\s*\/?>/gi, ' ').trim();
+      var nums = extracted.quantity_raw.match(/\d+(?:\.\d+)?/g);
+      if (nums && nums.length) {
+        var qs = nums.reduce(function(a, b) { return a + parseFloat(b); }, 0);
+        extracted.quantity_num = Math.round(qs) === qs ? Math.round(qs) : Math.round(qs * 100) / 100;
+      }
+    } else if (stepL.indexOf('estimated') >= 0 || stepL.indexOf('(et)') >= 0) {
+      extracted.et = infoVal.replace(/<br\s*\/?>/gi, ' ').trim();
+    } else if (stepL.indexOf('label') >= 0) {
+      extracted.labels = infoVal.replace(/<br\s*\/?>/gi, ' ').trim();
+    }
+  }
+
+  return {
+    has_time: hasTime,
+    total_log_sec: hasTime ? Math.round(totalSec * 10) / 10 : null,
+    total_log_fmt: hasTime ? fmtDuration_(totalSec) : '—',
+    rejection_type: extracted.rejection_type,
+    action: extracted.action,
+    quantity_raw: extracted.quantity_raw,
+    quantity_num: extracted.quantity_num,
+    et: extracted.et,
+    labels: extracted.labels
+  };
+}
+
+function extractPhotoQuantityFromQs_(qsParsed, summary) {
+  if (!qsParsed) return null;
+  var qRaw = String(qsParsed.quantity_raw || '').trim();
+  if (!qRaw) return null;
+  if (NON_PHOTO_SERVICE_RE.test(summary || '') || NON_PHOTO_SERVICE_RE.test(qRaw)) return null;
+  PHOTO_UNIT_QTY_RE.lastIndex = 0;
+  var m, total = 0, found = false;
+  while ((m = PHOTO_UNIT_QTY_RE.exec(qRaw)) !== null) {
+    found = true;
+    total += parseFloat(m[1]);
+  }
+  if (found && total > 0) {
+    return Math.round(total) === total ? Math.round(total) : Math.round(total * 100) / 100;
+  }
+  if (/^[\s•\-\*]*(?:\d+(?:\.\d+)?)\s*(?:files?|outputs?|pcs?)?[\s\.]*$/i.test(qRaw)) {
+    var nm = qRaw.match(/(\d+(?:\.\d+)?)/);
+    if (nm) {
+      var v = parseFloat(nm[1]);
+      if (v > 0) return Math.round(v) === v ? Math.round(v) : Math.round(v * 100) / 100;
+    }
+  }
+  return null;
+}
+
+function isClientDescMatch_(clientText, subDesc) {
+  if (!clientText || !subDesc) return false;
+  var clean = function(s) {
+    return stripMediaAndLinks_(s).toLowerCase().replace(/[^a-z0-9æøåäö]+/g, ' ').trim();
+  };
+  var ct = clean(clientText);
+  var sd = clean(subDesc);
+  if (ct.length < 15 || sd.length < 15) return false;
+  if (sd.indexOf(ct.slice(0, 40)) >= 0) return true;
+  var words = ct.split(' ').filter(function(w) { return w.length >= 4; });
+  if (words.length < 4) return false;
+  var hits = 0;
+  for (var i = 0; i < words.length; i++) {
+    if (sd.indexOf(words[i]) >= 0) hits++;
+  }
+  return (hits / words.length) >= 0.65;
+}
+
+// ============================================================================
+// ISSUE NORMALIZATION + SMART FETCH & MERGE
+// ============================================================================
+function normalizeJiraIssue_(raw, role) {
+  var f = raw.fields || {};
+  var key = raw.key;
+
+  var cfClient = f[FIELD_CLIENT_TAG];
+  var clientTag = '';
+  if (typeof cfClient === 'string') clientTag = cfClient;
+  else if (cfClient && typeof cfClient === 'object') clientTag = cfClient.value || cfClient.name || '';
+
+  var cfAssess = f[FIELD_ASSESSMENT];
+  var assessList = [];
+  if (Array.isArray(cfAssess)) {
+    assessList = cfAssess.map(function(x) { return (x && typeof x === 'object') ? (x.value || x.name || '') : String(x || ''); }).filter(Boolean);
+  } else if (cfAssess && typeof cfAssess === 'object') {
+    assessList = [cfAssess.value || cfAssess.name || ''].filter(Boolean);
+  } else if (typeof cfAssess === 'string') {
+    assessList = [cfAssess];
+  }
+
+  var linkedKeys = [];
+  var links = f.issuelinks || [];
+  for (var i = 0; i < links.length; i++) {
+    var lk = links[i];
+    if (lk.inwardIssue && lk.inwardIssue.key) linkedKeys.push(lk.inwardIssue.key);
+    if (lk.outwardIssue && lk.outwardIssue.key) linkedKeys.push(lk.outwardIssue.key);
+  }
+
+  var rawCmts = (f.comment && f.comment.comments) ? f.comment.comments : [];
+  var cmts = [];
+  for (var c = 0; c < rawCmts.length; c++) {
+    var rc = rawCmts[c];
+    var author = (rc.author && rc.author.displayName) || 'Unknown';
+    var bodyTxt = parseAdf_(rc.body).trim();
+    if (bodyTxt.length > 5000) bodyTxt = bodyTxt.slice(0, 5000) + '…';
+    var jsdPub = (rc.jsdPublic === true || rc.jsdPublic === false) ? rc.jsdPublic : null;
+    var cls = classifyCommentOrigin_(author, bodyTxt, jsdPub);
+    var tc = fmtDualTimes_(parseIsoDate_(rc.created));
+    var tu = fmtDualTimes_(parseIsoDate_(rc.updated || rc.created));
+    cmts.push({
+      id: String(rc.id || ''),
+      author: author,
+      category: cls.cat,
+      category_label: cls.lbl,
+      jsd_public: jsdPub,
+      created_utc: tc.utc, created_oslo: tc.oslo, created_vn: tc.vn,
+      updated_utc: tu.utc, updated_oslo: tu.oslo, updated_vn: tu.vn,
+      body: bodyTxt,
+      is_assessment_table: isAssessmentTableComment_(bodyTxt)
+    });
+  }
+
+  var rawHist = (raw.changelog && raw.changelog.histories) ? raw.changelog.histories : [];
+  var hist = [];
+  for (var h = rawHist.length - 1; h >= 0 && hist.length < 35; h--) {
+    var rh = rawHist[h];
+    var hAuthor = (rh.author && rh.author.displayName) || 'System';
+    var ht = fmtDualTimes_(parseIsoDate_(rh.created));
+    var items = rh.items || [];
+    for (var hi = 0; hi < items.length && hist.length < 35; hi++) {
+      var it = items[hi];
+      hist.push({
+        at_oslo: ht.oslo, at_vn: ht.vn,
+        author: hAuthor,
+        field: String(it.field || ''),
+        from: String(it.fromString || ''),
+        to: String(it.toString || '')
+      });
+    }
+  }
+
+  var createdDt = parseIsoDate_(f.created);
+  var updatedDt = parseIsoDate_(f.updated);
+  var resolvedDt = parseIsoDate_(f.resolutiondate);
+
+  return {
+    key: key,
+    role: role,
+    project: (f.project && f.project.key) || key.split('-')[0],
+    issuetype: (f.issuetype && f.issuetype.name) || '',
+    summary: String(f.summary || ''),
+    status: (f.status && f.status.name) || '',
+    client_tag: clientTag,
+    assessment_points: assessList.join(', '),
+    labels: (f.labels || []).join(', '),
+    assignee: (f.assignee && f.assignee.displayName) || '',
+    created_utc: createdDt ? createdDt.toISOString() : '',
+    updated_utc: updatedDt ? updatedDt.toISOString() : '',
+    resolved_utc: resolvedDt ? resolvedDt.toISOString() : '',
+    deadline: String(f[FIELD_DEADLINE] || ''),
+    local_storage: String(f[FIELD_LOCAL_STORAGE] || ''),
+    output_basic: f[FIELD_OUTPUT_BASIC] != null ? Number(f[FIELD_OUTPUT_BASIC]) : '',
+    output_hdr: f[FIELD_OUTPUT_HDR] != null ? Number(f[FIELD_OUTPUT_HDR]) : '',
+    output_credit: f[FIELD_OUTPUT_CREDIT] != null ? Number(f[FIELD_OUTPUT_CREDIT]) : '',
+    linked_keys_json: JSON.stringify(linkedKeys),
+    comments_json: JSON.stringify(cmts),
+    history_json: JSON.stringify(hist),
+    description: parseAdf_(f.description).trim().slice(0, 6000),
+    synced_utc: new Date().toISOString()
+  };
+}
+
+function fetchAndMergeRange_(startVn, endVn, forceAll) {
+  var t0 = Date.now();
+  var oslo = vnDateRangeToOsloJql_(startVn, endVn);
+  var existing = readAllIssuesMap_();
+
+  var mainJql = 'type = Assignment AND updated >= "' + oslo.startOslo + '" AND updated <= "' + oslo.endOslo + '" ORDER BY updated DESC';
+  var subJql = 'project = "IN" AND updated >= "' + oslo.startOslo + '" AND updated <= "' + oslo.endOslo + '" ORDER BY updated DESC';
+
+  // Fingerprint scan (lightweight: key + updated only!)
+  var mainScans = jiraSearchJql_(mainJql, ['updated'], null, 1200);
+  var subScans = jiraSearchJql_(subJql, ['updated'], null, 1500);
+
+  var needMain = [];
+  var skipped = 0;
+  for (var i = 0; i < mainScans.length; i++) {
+    var ms = mainScans[i];
+    var upDt = parseIsoDate_(ms.fields && ms.fields.updated);
+    var upIso = upDt ? upDt.toISOString() : '';
+    if (!forceAll && existing[ms.key] && existing[ms.key].updated_utc === upIso) {
+      skipped++;
+    } else {
+      needMain.push(ms.key);
+    }
+  }
+
+  var needSubSet = {};
+  for (var j = 0; j < subScans.length; j++) {
+    var ss = subScans[j];
+    var supDt = parseIsoDate_(ss.fields && ss.fields.updated);
+    var supIso = supDt ? supDt.toISOString() : '';
+    if (!forceAll && existing[ss.key] && existing[ss.key].updated_utc === supIso) {
+      skipped++;
+    } else {
+      needSubSet[ss.key] = true;
+    }
+  }
+
+  var fetchedMain = jiraFetchFullByKeys_(needMain);
+  var toUpsert = [];
+  for (var m = 0; m < fetchedMain.length; m++) {
+    var normM = normalizeJiraIssue_(fetchedMain[m], 'MAIN');
+    toUpsert.push(normM);
+    var lks = JSON.parse(normM.linked_keys_json || '[]');
+    for (var l = 0; l < lks.length; l++) {
+      if (lks[l].indexOf('IN-') === 0 && !existing[lks[l]]) {
+        needSubSet[lks[l]] = true;
+      }
+    }
+  }
+
+  var needSubKeys = Object.keys(needSubSet);
+  var fetchedSub = jiraFetchFullByKeys_(needSubKeys);
+  for (var s = 0; s < fetchedSub.length; s++) {
+    toUpsert.push(normalizeJiraIssue_(fetchedSub[s], 'SUBTASK'));
+  }
+
+  upsertIssuesToSheet_(toUpsert);
+  recordCoveredRange_(startVn, endVn);
+
+  var elapsed = Math.round((Date.now() - t0) / 100) / 10;
+  var msg = 'Fetch & Merge OK: ' + fetchedMain.length + ' main + ' + fetchedSub.length + ' sub updated, ' + skipped + ' unchanged skipped (' + elapsed + 's)';
+  writeMeta_('last_sync_utc', new Date().toISOString());
+  writeMeta_('last_sync_status', msg);
+  writeMeta_('last_error', '');
+
+  return {
+    ok: true,
+    elapsed_sec: elapsed,
+    fetched_main: fetchedMain.length,
+    fetched_sub: fetchedSub.length,
+    skipped_total: skipped,
+    message: msg
+  };
+}
+
+function syncRecentDelta_(lookbackMin) {
+  var t0 = Date.now();
+  var mins = lookbackMin || 5;
+  var existing = readAllIssuesMap_();
+
+  var mainJql = 'type = Assignment AND updated >= "-' + mins + 'm" ORDER BY updated DESC';
+  var subJql = 'project = "IN" AND updated >= "-' + mins + 'm" ORDER BY updated DESC';
+
+  var mainScans = jiraSearchJql_(mainJql, ['updated'], null, 150);
+  var subScans = jiraSearchJql_(subJql, ['updated'], null, 200);
+
+  var needMain = [];
+  for (var i = 0; i < mainScans.length; i++) {
+    var upDt = parseIsoDate_(mainScans[i].fields && mainScans[i].fields.updated);
+    var upIso = upDt ? upDt.toISOString() : '';
+    if (!existing[mainScans[i].key] || existing[mainScans[i].key].updated_utc !== upIso) {
+      needMain.push(mainScans[i].key);
+    }
+  }
+  var needSubSet = {};
+  for (var j = 0; j < subScans.length; j++) {
+    var supDt = parseIsoDate_(subScans[j].fields && subScans[j].fields.updated);
+    var supIso = supDt ? supDt.toISOString() : '';
+    if (!existing[subScans[j].key] || existing[subScans[j].key].updated_utc !== supIso) {
+      needSubSet[subScans[j].key] = true;
+    }
+  }
+
+  var fetchedMain = jiraFetchFullByKeys_(needMain);
+  var toUpsert = [];
+  for (var m = 0; m < fetchedMain.length; m++) {
+    var normM = normalizeJiraIssue_(fetchedMain[m], 'MAIN');
+    toUpsert.push(normM);
+    var lks = JSON.parse(normM.linked_keys_json || '[]');
+    for (var l = 0; l < lks.length; l++) {
+      if (lks[l].indexOf('IN-') === 0 && !existing[lks[l]]) {
+        needSubSet[lks[l]] = true;
+      }
+    }
+  }
+  var fetchedSub = jiraFetchFullByKeys_(Object.keys(needSubSet));
+  for (var s = 0; s < fetchedSub.length; s++) {
+    toUpsert.push(normalizeJiraIssue_(fetchedSub[s], 'SUBTASK'));
+  }
+
+  upsertIssuesToSheet_(toUpsert);
+  var elapsed = Math.round((Date.now() - t0) / 100) / 10;
+  var msg = 'Live delta OK (' + fetchedMain.length + ' main, ' + fetchedSub.length + ' sub in ' + elapsed + 's)';
+  writeMeta_('last_sync_utc', new Date().toISOString());
+  writeMeta_('last_sync_status', msg);
+  writeMeta_('last_error', '');
+  return { ok: true, fetched_main: fetchedMain.length, fetched_sub: fetchedSub.length, elapsed_sec: elapsed };
+}
+
+function recordCoveredRange_(startVn, endVn) {
+  var meta = readMetaMap_();
+  var list = [];
+  try { list = JSON.parse(meta.covered_ranges || '[]'); } catch (e) {}
+  list.push([startVn, endVn]);
+  if (list.length > 30) list = list.slice(list.length - 30);
+  writeMeta_('covered_ranges', JSON.stringify(list));
+}
+
+function isRangeCovered_(startVn, endVn) {
+  var meta = readMetaMap_();
+  var list = [];
+  try { list = JSON.parse(meta.covered_ranges || '[]'); } catch (e) {}
+  for (var i = 0; i < list.length; i++) {
+    if (list[i][0] <= startVn && list[i][1] >= endVn) return true;
+  }
+  return false;
+}
+
+// ============================================================================
+// METRICS ENGINE (4 Bounded Buckets + Closed-No-Reply + Photo-Only Fixing)
+// ============================================================================
+function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
+  var cfg = getConfig_();
+  var period = resolvePeriodDates_(mode, startArg, endArg);
+  if (autoFetch && !isRangeCovered_(period.start, period.end)) {
+    withSyncLock_(function() {
+      fetchAndMergeRange_(period.start, period.end, false);
+    });
+  }
+
+  var allMap = readAllIssuesMap_();
+  var mainRows = [];
+  var subMap = {};
+  var keys = Object.keys(allMap);
+  for (var k = 0; k < keys.length; k++) {
+    var rec = allMap[keys[k]];
+    rec.comments = safeJson_(rec.comments_json, []);
+    rec.history = safeJson_(rec.history_json, []);
+    rec.linked_keys = safeJson_(rec.linked_keys_json, []);
+    if (rec.role === 'MAIN') mainRows.push(rec);
+    else subMap[rec.key] = rec;
+  }
+
+  var refNow = new Date();
+  var cases = [];
+  var fixingRecords = [];
+  var seenSubsForFix = {};
+
+  for (var mi = 0; mi < mainRows.length; mi++) {
+    var m = mainRows[mi];
+    var mComments = m.comments;
+    // Dynamic re-classification so rule updates apply immediately to cached rows
+    for (var ci = 0; ci < mComments.length; ci++) {
+      var rCls = classifyCommentOrigin_(mComments[ci].author, mComments[ci].body, mComments[ci].jsd_public);
+      mComments[ci].category = rCls.cat;
+      mComments[ci].category_label = rCls.lbl;
+    }
+
+    var subKeys = m.linked_keys.filter(function(lk) { return lk.indexOf('IN-') === 0 && subMap[lk]; });
+    var n = mComments.length;
+    var i = 0;
+    var threadIdx = 0;
+
+    while (i < n) {
+      var c = mComments[i];
+      if (c.category !== 'CLIENT') { i++; continue; }
+      var bodyS = String(c.body || '').trim();
+      if (!bodyS) { i++; continue; }
+
+      threadIdx++;
+      var clientCmts = [c];
+      var replyCmt = null;
+      var mainQsCmts = [];
+      var j = i + 1;
+      var isSendApproval = bodyS.toLowerCase().indexOf('send to client') >= 0;
+
+      while (j < n) {
+        var nxt = mComments[j];
+        var nc = nxt.category;
+        var nb = String(nxt.body || '').toLowerCase();
+        if (nc === 'CLIENT') {
+          if (replyCmt !== null || mainQsCmts.length) break;
+          if (String(nxt.body || '').trim()) clientCmts.push(nxt);
+        } else if (nc === 'C_CLIENT_ACK') {
+          if (replyCmt === null) replyCmt = nxt;
+        } else if (nc === 'C_DELIVERY' && isSendApproval) {
+          if (replyCmt === null) replyCmt = nxt;
+        } else if (nc === 'QS' || (nc === 'OPERATOR' && /assessment steps|deviation|borderline|label:|et:/.test(nb))) {
+          mainQsCmts.push(nxt);
+        }
+        j++;
+      }
+
+      // Skip short client green-light confirmations ("ok, please process", "Sounds good. Please proceed.")
+      var hasPriorAck = false;
+      for (var p = 0; p < i; p++) {
+        if (mComments[p].category === 'C_CLIENT_ACK') { hasPriorAck = true; break; }
+      }
+      var plainCl = stripMediaAndLinks_(bodyS).toLowerCase();
+      var isProceedConfirm =
+        replyCmt === null && hasPriorAck && plainCl.length <= 65 &&
+        /^(?:(?:ok(?:ay)?|sounds?\s+good|looks?\s+good|great|perfect|yes|sure|fine|thanks?|thank\s+you)[\s,!.]+)*(?:please\s+)?(?:proceed|process|go\s+ahead|continue|do\s+it|confirmed?)(?:[\s,!.]*(?:thanks?|thank\s+you))?[\s,!.]*$/.test(plainCl);
+      if (isProceedConfirm) {
+        i = Math.max(i + 1, j);
+        continue;
+      }
+
+      var firstCl = clientCmts[0];
+      var clDateVn = String(firstCl.created_vn || '').slice(0, 10);
+      if (!(period.start <= clDateVn && clDateVn <= period.end)) {
+        i = Math.max(i + 1, j);
+        continue;
+      }
+
+      var tClient = parseIsoDate_(firstCl.created_utc);
+      var tReply = replyCmt ? parseIsoDate_(replyCmt.created_utc) : null;
+
+      // Match linked subtask
+      var clientTexts = clientCmts.map(function(x) { return x.body || ''; }).filter(function(b) { return b && b.trim().indexOf('[Attached Image:') !== 0; });
+      var matchedSub = null;
+      var matchedByDesc = false;
+      for (var sIdx = 0; sIdx < subKeys.length; sIdx++) {
+        var sObj = subMap[subKeys[sIdx]];
+        for (var ctI = 0; ctI < clientTexts.length; ctI++) {
+          if (isClientDescMatch_(clientTexts[ctI], sObj.description || '')) {
+            matchedSub = sObj; matchedByDesc = true; break;
+          }
+        }
+        if (matchedSub) break;
+      }
+      if (!matchedSub && tClient && subKeys.length) {
+        var bestSub = null, bestDiff = 999999999;
+        for (var sIdx2 = 0; sIdx2 < subKeys.length; sIdx2++) {
+          var sObj2 = subMap[subKeys[sIdx2]];
+          var sDescL = String(sObj2.description || '').toLowerCase();
+          if (/handle this gnpa|good feedback from client|review this borderline|dear @sqard|dear @stt|dear @wo/.test(sDescL)) continue;
+          var sCre = parseIsoDate_(sObj2.created_utc);
+          if (sCre) {
+            var diff = (sCre.getTime() - tClient.getTime()) / 1000;
+            if (diff >= -60 && diff <= 3600 && Math.abs(diff) < bestDiff) {
+              bestDiff = Math.abs(diff); bestSub = sObj2;
+            }
+          }
+        }
+        matchedSub = bestSub;
+      }
+
+      // Locate QS Assessment Table
+      var qsCmt = null, qsSource = '';
+      if (matchedSub) {
+        for (var scI = 0; scI < matchedSub.comments.length; scI++) {
+          var sc = matchedSub.comments[scI];
+          if (sc.is_assessment_table || isAssessmentTableComment_(sc.body || '')) {
+            qsCmt = sc; qsSource = matchedSub.key; break;
+          }
+        }
+      }
+      if (!qsCmt && mainQsCmts.length) {
+        qsCmt = mainQsCmts[mainQsCmts.length - 1];
+        qsSource = m.key;
+      }
+
+      var qsParsed = qsCmt ? parseQsAssessmentTable_(qsCmt.body || '') : null;
+      var tQs = qsCmt ? parseIsoDate_(qsCmt.created_utc) : null;
+
+      // METRIC 1: Client Reply (<30m; 21-30m Yellow; >30m Red; Closed w/o Reply -> no_reply_closed)
+      var replyDone = !!(tReply && tClient);
+      var isMainClosed = /^(Resolved|Closed|Done|Cancelled)$/.test(m.status || '');
+      var replySec = null, replyBucket = 'none';
+      if (replyDone) {
+        replySec = Math.max(0, (tReply.getTime() - tClient.getTime()) / 1000);
+        replyBucket = replySec > SLA_CLIENT_REPLY_SEC ? 'over' : 'within';
+      } else if (isMainClosed) {
+        replySec = null;
+        replyBucket = 'no_reply_closed';
+      } else {
+        replySec = tClient ? Math.max(0, (refNow.getTime() - tClient.getTime()) / 1000) : 0;
+        if (replySec > SLA_CLIENT_REPLY_SEC) replyBucket = 'over';
+        else if (replySec >= WARN_CLIENT_REPLY_SEC) replyBucket = 'warning';
+        else replyBucket = 'ongoing';
+      }
+
+      var subKey = matchedSub ? matchedSub.key : '';
+      var subStatus = matchedSub ? matchedSub.status : '';
+
+      // METRIC 2: QS Assessment Table (<10m; 7-10m Yellow; >10m Red)
+      var qsDone = !!(tQs && tClient);
+      var qsWallSec = qsDone
+        ? Math.max(0, (tQs.getTime() - tClient.getTime()) / 1000)
+        : (tClient ? Math.max(0, (refNow.getTime() - tClient.getTime()) / 1000) : 0);
+      var qsTableLogSec = qsParsed ? qsParsed.total_log_sec : null;
+      var subDescLow = matchedSub ? String(matchedSub.description || '').toLowerCase() : '';
+      var isInternalRev = /handle this gnpa|good feedback from client|review this borderline/.test(subDescLow);
+      var isOpenCorrSub = matchedSub && !isInternalRev && (matchedByDesc || !replyDone) &&
+        /^(Pending Scheduling|Scheduled for Processing|In Progress|Open|To Do)$/.test(subStatus);
+      var needsQs = qsDone || isOpenCorrSub || (!replyDone && /^(Rejected|In Progress|Pending Scheduling|Scheduled for Processing)$/.test(m.status || ''));
+
+      var qsSec = null, qsBucket = 'none';
+      if (qsTableLogSec !== null) {
+        qsSec = qsTableLogSec;
+        qsBucket = qsSec > SLA_QS_TABLE_SEC ? 'over' : 'within';
+      } else if (qsDone) {
+        qsSec = null; qsBucket = 'none';
+      } else if (needsQs) {
+        qsSec = qsWallSec;
+        if (qsSec > SLA_QS_TABLE_SEC) qsBucket = 'over';
+        else if (qsSec >= WARN_QS_TABLE_SEC) qsBucket = 'warning';
+        else qsBucket = 'ongoing';
+      }
+
+      // METRIC 3: Fixing Speed (<7m/o; 5-7m/o Yellow; >7m/o Red)
+      var fixDone = false, fixSec = null, fixSpeedSec = null, fixBucket = 'none';
+      var totalOutput = null, outputSource = '';
+      var subResOslo = '', subResVn = '';
+      var inputPath = '', outputPath = '';
+
+      if (matchedSub) {
+        var jiraPhotoOut = sumPositiveOutputs_(matchedSub);
+        var tSubRes = parseIsoDate_(matchedSub.resolved_utc);
+        if (tSubRes) {
+          var dr = fmtDualTimes_(tSubRes);
+          subResOslo = dr.oslo; subResVn = dr.vn;
+        }
+        if (tQs) {
+          var tQsComp = parseIsoDate_(qsCmt.updated_utc || qsCmt.created_utc) || tQs;
+          if (tSubRes && tSubRes.getTime() >= tQsComp.getTime()) {
+            if (jiraPhotoOut && jiraPhotoOut > 0) {
+              totalOutput = jiraPhotoOut; outputSource = 'jira_fields';
+              fixDone = true;
+              fixSec = Math.max(0, (tSubRes.getTime() - tQsComp.getTime()) / 1000);
+              fixSpeedSec = Math.round((fixSec / totalOutput) * 100) / 100;
+              fixBucket = fixSpeedSec > SLA_FIXING_SPEED_SEC ? 'over' : 'within';
+            }
+          } else if (!/^(Closed|Done|Resolved|Cancelled)$/.test(subStatus)) {
+            var estOut = jiraPhotoOut || extractPhotoQuantityFromQs_(qsParsed, matchedSub.summary || '');
+            if (estOut && estOut > 0) {
+              totalOutput = estOut; outputSource = jiraPhotoOut ? 'jira_fields' : 'qs_est';
+              fixDone = false;
+              fixSec = Math.max(0, (refNow.getTime() - tQsComp.getTime()) / 1000);
+              fixSpeedSec = Math.round((fixSec / totalOutput) * 100) / 100;
+              if (fixSpeedSec > SLA_FIXING_SPEED_SEC) fixBucket = 'over';
+              else if (fixSpeedSec >= WARN_FIXING_SPEED_SEC) fixBucket = 'warning';
+              else fixBucket = 'ongoing';
+            }
+          }
+        }
+      }
+
+      var clientTag = m.client_tag || (matchedSub && matchedSub.client_tag) || '—';
+      var snippet = clientCmts.map(function(x) { return x.body || ''; }).join(' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+
+      var caseObj = {
+        case_id: m.key + '#' + threadIdx,
+        task_id: m.key,
+        thread_idx: threadIdx,
+        subtask_id: subKey || '—',
+        subtask_status: subStatus || '—',
+        jira_url: cfg.baseUrl + '/browse/' + m.key,
+        subtask_url: subKey ? (cfg.baseUrl + '/browse/' + subKey) : '',
+        summary: m.summary,
+        status: m.status,
+        client_tag: clientTag,
+        assessment_points: m.assessment_points || 'Unassessed',
+        labels: m.labels,
+        client_comment_date_vn: clDateVn,
+        client_comment_date_oslo: String(firstCl.created_oslo || '').slice(0, 10),
+        client_comment_utc: firstCl.created_utc || '',
+        client_comment_oslo: firstCl.created_oslo || '',
+        client_comment_vn: firstCl.created_vn || '',
+        client_comment_author: firstCl.author || '',
+        client_comment_snippet: snippet,
+        client_comments: clientCmts,
+        c_reply_done: replyDone,
+        c_reply_utc: replyCmt ? (replyCmt.created_utc || '') : '',
+        c_reply_oslo: replyCmt ? (replyCmt.created_oslo || '') : '',
+        c_reply_vn: replyCmt ? (replyCmt.created_vn || '') : '',
+        c_reply_author: replyCmt ? (replyCmt.author || '') : '',
+        c_reply_body: replyCmt ? (replyCmt.body || '') : '',
+        reply_sec: replySec !== null ? Math.round(replySec * 10) / 10 : null,
+        reply_fmt: replySec !== null ? fmtDuration_(replySec) : 'No reply',
+        reply_bucket: replyBucket,
+        qs_done: qsDone,
+        qs_source: qsSource,
+        qs_utc: qsCmt ? (qsCmt.created_utc || '') : '',
+        qs_oslo: qsCmt ? (qsCmt.created_oslo || '') : '',
+        qs_vn: qsCmt ? (qsCmt.created_vn || '') : '',
+        qs_author: qsCmt ? (qsCmt.author || '') : 'Pending QS',
+        qs_sec: qsSec !== null ? Math.round(qsSec * 10) / 10 : null,
+        qs_fmt: qsSec !== null ? fmtDuration_(qsSec) : '—',
+        qs_wall_sec: Math.round(qsWallSec * 10) / 10,
+        qs_wall_fmt: fmtDuration_(qsWallSec),
+        qs_bucket: qsBucket,
+        qs_table: qsParsed,
+        qs_raw_body: qsCmt ? (qsCmt.body || '') : '',
+        fix_done: fixDone,
+        fix_sec: fixSec !== null ? Math.round(fixSec * 10) / 10 : null,
+        fix_fmt: fixSec !== null ? fmtDuration_(fixSec) : '—',
+        fix_speed_sec: fixSpeedSec,
+        fix_speed_fmt: fixSpeedSec !== null ? (fmtDuration_(fixSpeedSec) + ' / out') : '—',
+        fix_bucket: fixBucket,
+        total_output: totalOutput,
+        output_source: outputSource,
+        subtask_resolved_oslo: subResOslo,
+        subtask_resolved_vn: subResVn,
+        input_path: inputPath,
+        output_path: outputPath,
+        subtask_description: matchedSub ? (matchedSub.description || '') : '',
+        all_comments: mComments,
+        history: m.history.slice(0, 35)
+      };
+
+      cases.push(caseObj);
+      if (subKey && fixBucket !== 'none') {
+        seenSubsForFix[subKey] = true;
+        fixingRecords.push(caseObj);
+      }
+      i = Math.max(i + 1, j);
+    }
+  }
+
+  // Standalone subtasks with QS Assessment Table in period
+  var subAllKeys = Object.keys(subMap);
+  for (var skI = 0; skI < subAllKeys.length; skI++) {
+    var sk = subAllKeys[skI];
+    if (seenSubsForFix[sk]) continue;
+    var sObj3 = subMap[sk];
+    var qsC = null;
+    for (var cI = 0; cI < sObj3.comments.length; cI++) {
+      var sc3 = sObj3.comments[cI];
+      if (sc3.is_assessment_table || isAssessmentTableComment_(sc3.body || '')) qsC = sc3;
+    }
+    if (!qsC) continue;
+    var qsD = String(qsC.created_vn || '').slice(0, 10);
+    if (!(period.start <= qsD && qsD <= period.end)) continue;
+
+    var tQsC = parseIsoDate_(qsC.updated_utc || qsC.created_utc);
+    var tRes = parseIsoDate_(sObj3.resolved_utc);
+    var qsP = parseQsAssessmentTable_(qsC.body || '');
+    var jiraOut3 = sumPositiveOutputs_(sObj3);
+
+    var totOut = null, outSrc = '', fDone = false, fSec = null, fSpd = null, fB = 'none';
+    if (tQsC) {
+      if (tRes && tRes.getTime() >= tQsC.getTime()) {
+        if (jiraOut3 && jiraOut3 > 0) {
+          totOut = jiraOut3; outSrc = 'jira_fields';
+          fDone = true;
+          fSec = Math.max(0, (tRes.getTime() - tQsC.getTime()) / 1000);
+          fSpd = Math.round((fSec / totOut) * 100) / 100;
+          fB = fSpd > SLA_FIXING_SPEED_SEC ? 'over' : 'within';
+        }
+      } else if (!/^(Closed|Done|Resolved|Cancelled)$/.test(sObj3.status || '')) {
+        var est3 = jiraOut3 || extractPhotoQuantityFromQs_(qsP, sObj3.summary || '');
+        if (est3 && est3 > 0) {
+          totOut = est3; outSrc = jiraOut3 ? 'jira_fields' : 'qs_est';
+          fSec = Math.max(0, (refNow.getTime() - tQsC.getTime()) / 1000);
+          fSpd = Math.round((fSec / totOut) * 100) / 100;
+          if (fSpd > SLA_FIXING_SPEED_SEC) fB = 'over';
+          else if (fSpd >= WARN_FIXING_SPEED_SEC) fB = 'warning';
+          else fB = 'ongoing';
+        }
+      }
+    }
+
+    if (fB !== 'none') {
+      var parentId = sObj3.linked_keys.filter(function(lk) { return lk.indexOf('IN-') !== 0; })[0] || sk;
+      var dr3 = tRes ? fmtDualTimes_(tRes) : { oslo: '', vn: '' };
+      fixingRecords.push({
+        case_id: sk + '#sub',
+        task_id: parentId,
+        thread_idx: 1,
+        subtask_id: sk,
+        subtask_status: sObj3.status || '',
+        jira_url: cfg.baseUrl + '/browse/' + parentId,
+        subtask_url: cfg.baseUrl + '/browse/' + sk,
+        summary: sObj3.summary || '',
+        status: sObj3.status || '',
+        client_tag: sObj3.client_tag || '—',
+        assessment_points: 'Subtask Assessment',
+        labels: sObj3.labels || '',
+        client_comment_date_vn: qsD,
+        client_comment_utc: qsC.created_utc || '',
+        client_comment_oslo: qsC.created_oslo || '',
+        client_comment_vn: qsC.created_vn || '',
+        client_comment_author: qsC.author || '',
+        client_comment_snippet: String(sObj3.description || '').slice(0, 140),
+        client_comments: [],
+        c_reply_done: true,
+        c_reply_utc: '', c_reply_oslo: '', c_reply_vn: '', c_reply_author: '', c_reply_body: '',
+        reply_sec: null, reply_fmt: '—', reply_bucket: 'none',
+        qs_done: true, qs_source: sk,
+        qs_utc: qsC.created_utc || '', qs_oslo: qsC.created_oslo || '', qs_vn: qsC.created_vn || '',
+        qs_author: qsC.author || '', qs_sec: null, qs_fmt: '—', qs_bucket: 'none',
+        qs_table: qsP, qs_raw_body: qsC.body || '',
+        fix_done: fDone, fix_sec: fSec !== null ? Math.round(fSec * 10) / 10 : null,
+        fix_fmt: fSec !== null ? fmtDuration_(fSec) : '—',
+        fix_speed_sec: fSpd,
+        fix_speed_fmt: fSpd !== null ? (fmtDuration_(fSpd) + ' / out') : '—',
+        fix_bucket: fB,
+        total_output: totOut,
+        output_source: outSrc,
+        subtask_resolved_oslo: dr3.oslo,
+        subtask_resolved_vn: dr3.vn,
+        input_path: '', output_path: '',
+        subtask_description: sObj3.description || '',
+        all_comments: sObj3.comments,
+        history: sObj3.history.slice(0, 35)
+      });
+    }
+  }
+
+  // Aggregate Cards
+  var countB = function(arr, field, b) {
+    var nCnt = 0;
+    for (var x = 0; x < arr.length; x++) if (arr[x][field] === b) nCnt++;
+    return nCnt;
+  };
+  var avgVals = function(vals) {
+    if (!vals.length) return null;
+    var sum = 0;
+    for (var x = 0; x < vals.length; x++) sum += vals[x];
+    return sum / vals.length;
+  };
+  var calcPctLight = function(withinCnt, overCnt, openBreachCnt) {
+    var comp = withinCnt + overCnt;
+    var pct = comp > 0 ? Math.round((100 * withinCnt) / comp) : (openBreachCnt > 0 ? 0 : 100);
+    var light = pct >= 90 ? 'green' : (pct >= 80 ? 'amber' : 'red');
+    return { pct: pct, light: light };
+  };
+
+  var rOver = countB(cases, 'reply_bucket', 'over');
+  var rWarn = countB(cases, 'reply_bucket', 'warning');
+  var rWithin = countB(cases, 'reply_bucket', 'within');
+  var rOngoing = countB(cases, 'reply_bucket', 'ongoing');
+  var rNoReply = countB(cases, 'reply_bucket', 'no_reply_closed');
+  var rDoneVals = cases.filter(function(c) { return c.c_reply_done && c.reply_sec !== null; }).map(function(c) { return c.reply_sec; });
+  var rAvg = avgVals(rDoneVals);
+  var rOpenBreach = cases.filter(function(c) { return c.reply_bucket === 'over' && !c.c_reply_done; }).length;
+  var rPL = calcPctLight(rWithin, rOver, rOpenBreach);
+
+  var qOver = countB(cases, 'qs_bucket', 'over');
+  var qWarn = countB(cases, 'qs_bucket', 'warning');
+  var qWithin = countB(cases, 'qs_bucket', 'within');
+  var qOngoing = countB(cases, 'qs_bucket', 'ongoing');
+  var qDoneVals = cases.filter(function(c) { return c.qs_done && (c.qs_bucket === 'over' || c.qs_bucket === 'within') && c.qs_sec !== null; }).map(function(c) { return c.qs_sec; });
+  var qAvg = avgVals(qDoneVals);
+  var qOpenBreach = cases.filter(function(c) { return c.qs_bucket === 'over' && !c.qs_done; }).length;
+  var qPL = calcPctLight(qWithin, qOver, qOpenBreach);
+
+  var fOver = countB(fixingRecords, 'fix_bucket', 'over');
+  var fWarn = countB(fixingRecords, 'fix_bucket', 'warning');
+  var fWithin = countB(fixingRecords, 'fix_bucket', 'within');
+  var fOngoing = countB(fixingRecords, 'fix_bucket', 'ongoing');
+  var fDoneVals = fixingRecords.filter(function(c) { return c.fix_done && c.fix_speed_sec !== null; }).map(function(c) { return c.fix_speed_sec; });
+  var fAvg = avgVals(fDoneVals);
+  var fOpenBreach = fixingRecords.filter(function(c) { return c.fix_bucket === 'over' && !c.fix_done; }).length;
+  var fPL = calcPctLight(fWithin, fOver, fOpenBreach);
+
+  var cards = [
+    {
+      id: 'client_reply', title: 'Client Comment Reply', target_label: '< 30 min',
+      sla_sec: SLA_CLIENT_REPLY_SEC, warn_sec: WARN_CLIENT_REPLY_SEC, unit: '',
+      avg_sec: rAvg !== null ? Math.round(rAvg * 10) / 10 : null,
+      avg_fmt: rAvg !== null ? fmtDuration_(rAvg) : 'No replies yet',
+      compliance_pct: rPL.pct, light: rPL.light,
+      over_label: '> 30m', warning_label: 'At Risk (21–30m)', within_label: '≤ 30m', ongoing_label: 'On-going',
+      over_count: rOver, warning_count: rWarn, within_count: rWithin, ongoing_count: rOngoing,
+      no_reply_count: rNoReply, ongoing_breach: rOpenBreach,
+      total_count: rOver + rWarn + rWithin + rOngoing,
+      subtitle: 'Avg of ' + rDoneVals.length + ' replied comments'
+    },
+    {
+      id: 'qs_assessment', title: 'QS Assessment Table', target_label: '< 10 min',
+      sla_sec: SLA_QS_TABLE_SEC, warn_sec: WARN_QS_TABLE_SEC, unit: '',
+      avg_sec: qAvg !== null ? Math.round(qAvg * 10) / 10 : null,
+      avg_fmt: qAvg !== null ? fmtDuration_(qAvg) : 'No tables yet',
+      compliance_pct: qPL.pct, light: qPL.light,
+      over_label: '> 10m', warning_label: 'At Risk (7–10m)', within_label: '≤ 10m', ongoing_label: 'On-going',
+      over_count: qOver, warning_count: qWarn, within_count: qWithin, ongoing_count: qOngoing,
+      ongoing_breach: qOpenBreach,
+      total_count: qOver + qWarn + qWithin + qOngoing,
+      subtitle: 'Avg of ' + qDoneVals.length + ' logged assessment tables'
+    },
+    {
+      id: 'fixing_speed', title: 'Fixing Speed', target_label: '< 7 min / out',
+      sla_sec: SLA_FIXING_SPEED_SEC, warn_sec: WARN_FIXING_SPEED_SEC, unit: '/out',
+      avg_sec: fAvg !== null ? Math.round(fAvg * 10) / 10 : null,
+      avg_fmt: fAvg !== null ? (fmtDuration_(fAvg) + '/o') : 'No closed fix',
+      compliance_pct: fPL.pct, light: fPL.light,
+      over_label: '> 7m/o', warning_label: 'At Risk (5–7m/o)', within_label: '≤ 7m/o', ongoing_label: 'On-going',
+      over_count: fOver, warning_count: fWarn, within_count: fWithin, ongoing_count: fOngoing,
+      ongoing_breach: fOpenBreach,
+      total_count: fOver + fWarn + fWithin + fOngoing,
+      subtitle: 'Avg per output (' + fDoneVals.length + ' closed subtasks)'
+    }
+  ];
+
+  // Merge unique cases
+  var mergedMap = {};
+  var mergedList = [];
+  for (var a = 0; a < cases.length; a++) {
+    mergedMap[cases[a].case_id] = true;
+    mergedList.push(cases[a]);
+  }
+  for (var b = 0; b < fixingRecords.length; b++) {
+    if (!mergedMap[fixingRecords[b].case_id]) {
+      mergedMap[fixingRecords[b].case_id] = true;
+      mergedList.push(fixingRecords[b]);
+    }
+  }
+
+  var meta = readMetaMap_();
+  var lastSyncDt = parseIsoDate_(meta.last_sync_utc);
+  var syncAgeSec = lastSyncDt ? Math.max(0, Math.floor((refNow.getTime() - lastSyncDt.getTime()) / 1000)) : null;
+
+  return {
+    ok: true,
+    server_now_utc: refNow.toISOString(),
+    oslo_now: fmtDateTz_(refNow, 'Europe/Oslo', 'yyyy-MM-dd HH:mm:ss'),
+    vn_now: fmtDateTz_(refNow, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss'),
+    period: { mode: mode, start: period.start, end: period.end, label: period.label },
+    sync: {
+      status: meta.last_sync_status || 'Cloud Sheet Ready',
+      last_sync_utc: meta.last_sync_utc || null,
+      sync_age_sec: syncAgeSec,
+      error: meta.last_error || null
+    },
+    cards: cards,
+    cases: mergedList
+  };
+}
+
+function sumPositiveOutputs_(subObj) {
+  var vals = [subObj.output_basic, subObj.output_hdr, subObj.output_credit];
+  var sum = 0;
+  for (var i = 0; i < vals.length; i++) {
+    if (vals[i] !== null && vals[i] !== '' && !isNaN(vals[i]) && Number(vals[i]) > 0) {
+      sum += Number(vals[i]);
+    }
+  }
+  if (sum <= 0) return null;
+  return Math.round(sum) === sum ? Math.round(sum) : Math.round(sum * 100) / 100;
+}
+
+function safeJson_(s, fallback) {
+  try { return JSON.parse(s || ''); } catch (e) { return fallback; }
+}
