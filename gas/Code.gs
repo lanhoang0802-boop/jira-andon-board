@@ -22,7 +22,9 @@
 
 var DEFAULT_SPREADSHEET_ID = '1YMMCCF4CUniIRaE_1fO5x8zHI3heoX6EbMF6WYRpLOM';
 var SHEET_ISSUES = 'Andon_Issues';
+var SHEET_RECENT = 'Andon_Recent'; // Hot 3-day window for instant Daily loads (no 1800-row scan!)
 var SHEET_META = 'Andon_Meta';
+var RECENT_WINDOW_DAYS = 4;        // 3+ full days buffer across VN/Oslo timezones
 
 var FIELD_CLIENT_TAG = 'customfield_10602';
 var FIELD_ASSESSMENT = 'customfield_14300';
@@ -129,11 +131,19 @@ function scheduledDeltaSync() {
     var meta = readMetaMap_();
     var lastDay = meta.last_daily_seed_vn || '';
     if (lastDay !== todayVn) {
+      // Once per VN day: prune Andon_Recent to the hot 3-day window & ensure today's tasks are seeded
+      rebuildRecentSheetFromArchive_();
       fetchAndMergeRange_(todayVn, todayVn, false);
       writeMeta_('last_daily_seed_vn', todayVn);
     }
     return syncRecentDelta_(5);
   });
+}
+
+function rebuildRecentHotTab() {
+  var res = rebuildRecentSheetFromArchive_();
+  Logger.log('Rebuilt Andon_Recent hot 3-day tab: ' + JSON.stringify(res));
+  return res;
 }
 
 function initialBackfillMonth() {
@@ -181,22 +191,27 @@ function getSpreadsheet_() {
 
 function ensureSheets_() {
   var ss = getSpreadsheet_();
-  var shIssues = ss.getSheetByName(SHEET_ISSUES);
-  if (!shIssues) {
-    shIssues = ss.insertSheet(SHEET_ISSUES);
-    shIssues.appendRow(ISSUE_HEADERS);
-    shIssues.setFrozenRows(1);
-  } else if (shIssues.getLastRow() === 0) {
-    shIssues.appendRow(ISSUE_HEADERS);
-    shIssues.setFrozenRows(1);
-  }
+  var initTab = function(name) {
+    var sh = ss.getSheetByName(name);
+    if (!sh) {
+      sh = ss.insertSheet(name);
+      sh.appendRow(ISSUE_HEADERS);
+      sh.setFrozenRows(1);
+    } else if (sh.getLastRow() === 0) {
+      sh.appendRow(ISSUE_HEADERS);
+      sh.setFrozenRows(1);
+    }
+    return sh;
+  };
+  var shIssues = initTab(SHEET_ISSUES);
+  var shRecent = initTab(SHEET_RECENT);
   var shMeta = ss.getSheetByName(SHEET_META);
   if (!shMeta) {
     shMeta = ss.insertSheet(SHEET_META);
     shMeta.appendRow(['key', 'value']);
     shMeta.setFrozenRows(1);
   }
-  return { shIssues: shIssues, shMeta: shMeta };
+  return { shIssues: shIssues, shRecent: shRecent, shMeta: shMeta };
 }
 
 function readMetaMap_() {
@@ -228,9 +243,25 @@ function writeMeta_(k, v) {
   sh.appendRow([k, String(v)]);
 }
 
-function readAllIssuesMap_() {
-  var sheets = ensureSheets_();
-  var sh = sheets.shIssues;
+/**
+ * Lightweight 2-column fingerprint reader (reads ONLY key + updated_utc — skips megabytes of comments_json!).
+ */
+function readKeyIndex_(sh) {
+  var lastRow = sh.getLastRow();
+  var idx = {};
+  if (lastRow < 2) return idx;
+  var nRows = lastRow - 1;
+  var keys = sh.getRange(2, 1, nRows, 1).getValues();
+  var ups  = sh.getRange(2, 12, nRows, 1).getValues();
+  for (var i = 0; i < nRows; i++) {
+    var k = String(keys[i][0] || '').trim();
+    if (!k) continue;
+    idx[k] = { _rowNum: i + 2, updated_utc: String(ups[i][0] || '') };
+  }
+  return idx;
+}
+
+function readIssuesMapFromSheet_(sh) {
   var lastRow = sh.getLastRow();
   var map = {};
   if (lastRow < 2) return map;
@@ -269,11 +300,21 @@ function readAllIssuesMap_() {
   return map;
 }
 
-function upsertIssuesToSheet_(records) {
-  if (!records || !records.length) return;
+function readAllIssuesMap_() {
+  return readIssuesMapFromSheet_(ensureSheets_().shIssues);
+}
+
+function readRecentIssuesMap_() {
   var sheets = ensureSheets_();
-  var sh = sheets.shIssues;
-  var existing = readAllIssuesMap_();
+  if (sheets.shRecent.getLastRow() < 2 && sheets.shIssues.getLastRow() >= 2) {
+    rebuildRecentSheetFromArchive_();
+  }
+  return readIssuesMapFromSheet_(sheets.shRecent);
+}
+
+function upsertToSingleSheet_(sh, records) {
+  if (!records || !records.length) return;
+  var idx = readKeyIndex_(sh);
   var toAppend = [];
 
   for (var i = 0; i < records.length; i++) {
@@ -281,19 +322,18 @@ function upsertIssuesToSheet_(records) {
     var rowVals = ISSUE_HEADERS.map(function(h) {
       var val = rec[h];
       if (val === null || val === undefined) return '';
-      var s = typeof val === 'string' ? val : val;
+      var s = val;
       if (typeof s === 'string' && s.length > 48000) {
         s = s.slice(0, 48000);
       }
       return s;
     });
 
-    if (existing[rec.key]) {
-      var rNum = existing[rec.key]._rowNum;
-      sh.getRange(rNum, 1, 1, ISSUE_HEADERS.length).setValues([rowVals]);
+    if (idx[rec.key] && idx[rec.key]._rowNum > 0) {
+      sh.getRange(idx[rec.key]._rowNum, 1, 1, ISSUE_HEADERS.length).setValues([rowVals]);
     } else {
       toAppend.push(rowVals);
-      existing[rec.key] = { _rowNum: -1 };
+      idx[rec.key] = { _rowNum: -1 };
     }
   }
 
@@ -301,6 +341,42 @@ function upsertIssuesToSheet_(records) {
     var startRow = sh.getLastRow() + 1;
     sh.getRange(startRow, 1, toAppend.length, ISSUE_HEADERS.length).setValues(toAppend);
   }
+}
+
+function upsertIssuesToSheet_(records) {
+  if (!records || !records.length) return;
+  var sheets = ensureSheets_();
+  upsertToSingleSheet_(sheets.shIssues, records);
+  var cutoffIso = new Date(Date.now() - RECENT_WINDOW_DAYS * 86400000).toISOString();
+  var recentRecs = records.filter(function(r) {
+    return !r.updated_utc || r.updated_utc >= cutoffIso;
+  });
+  if (recentRecs.length) {
+    upsertToSingleSheet_(sheets.shRecent, recentRecs);
+  }
+}
+
+function rebuildRecentSheetFromArchive_() {
+  var sheets = ensureSheets_();
+  var shArchive = sheets.shIssues;
+  var shRecent = sheets.shRecent;
+  var lastRow = shArchive.getLastRow();
+  var cutoffIso = new Date(Date.now() - RECENT_WINDOW_DAYS * 86400000).toISOString();
+
+  shRecent.clearContents();
+  shRecent.appendRow(ISSUE_HEADERS);
+  if (lastRow < 2) return { kept: 0 };
+
+  var allRows = shArchive.getRange(2, 1, lastRow - 1, ISSUE_HEADERS.length).getValues();
+  var kept = [];
+  for (var i = 0; i < allRows.length; i++) {
+    var up = String(allRows[i][11] || '');
+    if (up >= cutoffIso) kept.push(allRows[i]);
+  }
+  if (kept.length) {
+    shRecent.getRange(2, 1, kept.length, ISSUE_HEADERS.length).setValues(kept);
+  }
+  return { kept: kept.length, total_archive: allRows.length };
 }
 
 // ============================================================================
@@ -854,7 +930,8 @@ function normalizeJiraIssue_(raw, role) {
 function fetchAndMergeRange_(startVn, endVn, forceAll) {
   var t0 = Date.now();
   var oslo = vnDateRangeToOsloJql_(startVn, endVn);
-  var existing = readAllIssuesMap_();
+  // Fast 2-column fingerprint index (never loads megabytes of comments_json!)
+  var existing = readKeyIndex_(ensureSheets_().shIssues);
 
   var mainJql = 'type = Assignment AND updated >= "' + oslo.startOslo + '" AND updated <= "' + oslo.endOslo + '" ORDER BY updated DESC';
   var subJql = 'project = "IN" AND updated >= "' + oslo.startOslo + '" AND updated <= "' + oslo.endOslo + '" ORDER BY updated DESC';
@@ -929,13 +1006,26 @@ function fetchAndMergeRange_(startVn, endVn, forceAll) {
 function syncRecentDelta_(lookbackMin) {
   var t0 = Date.now();
   var mins = lookbackMin || 5;
-  var existing = readAllIssuesMap_();
 
+  // 1. Query Jira FIRST (lightweight key+updated only) — if 0 tasks changed, NEVER touch the 1800-row Sheet!
   var mainJql = 'type = Assignment AND updated >= "-' + mins + 'm" ORDER BY updated DESC';
   var subJql = 'project = "IN" AND updated >= "-' + mins + 'm" ORDER BY updated DESC';
 
   var mainScans = jiraSearchJql_(mainJql, ['updated'], null, 150);
   var subScans = jiraSearchJql_(subJql, ['updated'], null, 200);
+
+  if (!mainScans.length && !subScans.length) {
+    var idleElapsed = Math.round((Date.now() - t0) / 100) / 10;
+    var idleMsg = 'Live delta OK (0 changed in ' + idleElapsed + 's)';
+    writeMeta_('last_sync_utc', new Date().toISOString());
+    writeMeta_('last_sync_status', idleMsg);
+    writeMeta_('last_error', '');
+    return { ok: true, fetched_main: 0, fetched_sub: 0, elapsed_sec: idleElapsed };
+  }
+
+  // 2. Check ONLY the tiny 2-column key+updated_utc index in Andon_Recent (3-day hot window!)
+  var sheets = ensureSheets_();
+  var existing = readKeyIndex_(sheets.shRecent);
 
   var needMain = [];
   for (var i = 0; i < mainScans.length; i++) {
@@ -952,6 +1042,14 @@ function syncRecentDelta_(lookbackMin) {
     if (!existing[subScans[j].key] || existing[subScans[j].key].updated_utc !== supIso) {
       needSubSet[subScans[j].key] = true;
     }
+  }
+
+  if (!needMain.length && !Object.keys(needSubSet).length) {
+    var skipElapsed = Math.round((Date.now() - t0) / 100) / 10;
+    writeMeta_('last_sync_utc', new Date().toISOString());
+    writeMeta_('last_sync_status', 'Live delta OK (all up-to-date in ' + skipElapsed + 's)');
+    writeMeta_('last_error', '');
+    return { ok: true, fetched_main: 0, fetched_sub: 0, elapsed_sec: skipElapsed };
   }
 
   var fetchedMain = jiraFetchFullByKeys_(needMain);
@@ -1011,7 +1109,11 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     });
   }
 
-  var allMap = readAllIssuesMap_();
+  // Default Daily (or any range strictly inside the last 3 days) reads ONLY the fast hot Andon_Recent tab!
+  // Older Week / Month / Custom ranges read the full Andon_Issues archive (updated via Fetch & Merge).
+  var cutoffVn = fmtDateTz_(new Date(Date.now() - 3 * 86400000), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  var useRecentOnly = (mode === 'daily') || (period.start >= cutoffVn);
+  var allMap = useRecentOnly ? readRecentIssuesMap_() : readAllIssuesMap_();
   var mainRows = [];
   var subMap = {};
   var keys = Object.keys(allMap);
