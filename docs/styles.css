@@ -88,7 +88,7 @@ body {
   background-attachment: fixed;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
-  padding-bottom: 40px;
+  padding-bottom: 52px;
 }
 
 /* Subtle matte paper fiber texture */
@@ -103,7 +103,7 @@ body::after {
 }
 
 @media (max-width: 767px) {
-  body { padding-bottom: 86px; }
+  body { padding-bottom: 56px; }
 }
 
 /* Top Bar (Flat Paper-Matte Cardstock) */
@@ -296,26 +296,23 @@ body::after {
   padding: 18px 20px;
 }
 
+/* Inline Status Notice inside Unified Bottom Bar (Shares space with Auto-Refresh Countdown) */
 .notice-bar {
-  position: fixed;
-  bottom: 14px;
-  left: 18px;
-  z-index: 80;
-  max-width: min(440px, calc(100vw - 24px));
-  background: #fcfbf8;
-  border: 1.5px solid #93c5fd;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
   color: #1e40af;
-  padding: 8px 14px;
-  border-radius: 7px;
-  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
   font-weight: 800;
-  box-shadow: 0 4px 12px rgba(28, 25, 23, 0.14);
-  pointer-events: none;
-  animation: toastSlide 0.18s ease-out;
-}
-@keyframes toastSlide {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .notice-bar.ok {
   background: #f0fdf4;
@@ -326,7 +323,6 @@ body::after {
   background: #fef2f2;
   border-color: var(--red-border);
   color: #991b1b;
-  pointer-events: auto;
 }
 
 /* ==========================================================================
@@ -719,23 +715,53 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
 .sw-ok   { background: var(--sq-ok-bg);   border-color: var(--sq-ok-bd);   border-top-color: var(--sq-ok-bar); }
 .sw-wip  { background: var(--sq-wip-bg);  border-color: var(--sq-wip-bd);  border-top-color: var(--sq-wip-bar); }
 
-/* Separate Page Footer at Bottom-Right for Cloud Sheet Quota */
-.page-quota-footer {
+/* Unified Bottom Status Bar: Auto-Refresh Countdown / Loading Notices (Left) + Sheet Quota (Right) */
+.status-footer {
   position: fixed;
-  right: 18px;
-  bottom: 14px;
-  z-index: 35;
-  display: flex;
-  justify-content: flex-end;
-  pointer-events: auto;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 45;
+  background: rgba(252, 251, 248, 0.96);
+  border-top: 1.5px solid var(--paper-border);
+  box-shadow: 0 -2px 10px rgba(28, 25, 23, 0.06);
+  backdrop-filter: blur(6px);
+  padding: 6px 18px calc(6px + env(safe-area-inset-bottom));
 }
-@media (max-width: 767px) {
-  .page-quota-footer {
-    position: static;
-    max-width: 1440px;
-    margin: 2px auto 0;
-    padding: 0 12px 14px;
-  }
+.status-footer-inner {
+  max-width: 1440px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 24px;
+}
+.status-left {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.status-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+.refresh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-2);
+  background: var(--paper-plate);
+  border: 1px solid var(--paper-border);
+  padding: 3px 9px;
+  border-radius: 5px;
+  white-space: nowrap;
 }
 .quota-pill {
   display: inline-flex;
@@ -744,12 +770,12 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 800;
-  padding: 5px 11px;
-  border-radius: 6px;
+  padding: 3px 10px;
+  border-radius: 5px;
   background: var(--sq-ok-bg);
   border: 1px solid var(--sq-ok-bd);
   color: var(--sq-ok-fg);
-  box-shadow: 0 2px 6px rgba(28, 25, 23, 0.10);
+  white-space: nowrap;
 }
 .quota-pill.q-warn {
   background: var(--sq-warn-bg);
@@ -765,7 +791,23 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   background: #dc2626;
   border-color: #991b1b;
   color: #ffffff;
-  box-shadow: 0 3px 12px rgba(220, 38, 38, 0.45);
+  box-shadow: 0 2px 10px rgba(220, 38, 38, 0.40);
+}
+@media (max-width: 767px) {
+  .status-footer {
+    padding: 5px 10px calc(5px + env(safe-area-inset-bottom));
+  }
+  .status-footer-inner { gap: 6px; }
+  .refresh-pill,
+  .notice-bar,
+  .quota-pill {
+    font-size: 10.5px;
+    padding: 3px 7px;
+  }
+}
+@media (max-width: 599px) {
+  .q-long,
+  .q-runs { display: none; }
 }
 .theme-ref-link {
   color: var(--text-2);
@@ -1967,16 +2009,9 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
    ========================================================================== */
 @media (max-width: 767px) {
   .hide-sm { display: none; }
-  .notice-bar {
-    bottom: 12px;
-    left: 12px;
-    right: 12px;
-    max-width: none;
-    text-align: center;
-  }
   .details-float-dock {
     right: 12px;
-    bottom: 14px;
+    bottom: 48px;
     padding: 4px;
     gap: 4px;
   }
