@@ -267,8 +267,22 @@ body::after {
   font-weight: 700;
   color: var(--text-2);
 }
+.custom-bar .date-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.custom-bar .date-sep-arrow {
+  display: none;
+  font-weight: 900;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.custom-bar .apply-range-btn {
+  width: 138px;
+}
 .custom-bar input[type="date"] {
-  margin-left: 6px;
+  margin-left: 0;
   padding: 5px 9px;
   border-radius: 6px;
   border: 1px solid var(--paper-border-strong);
@@ -2038,10 +2052,19 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   .period-seg {
     flex: 1 1 auto;
     min-width: 0;
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    display: flex;
+    align-items: stretch;
+    padding: 2px;
+    gap: 2px;
   }
-  .p-btn { padding: 5px 3px; font-size: 11px; text-align: center; white-space: nowrap; }
+  .p-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 5px 5px;
+    font-size: 11px;
+    text-align: center;
+    white-space: nowrap;
+  }
   .action-btns {
     width: auto;
     flex-shrink: 0;
@@ -2049,13 +2072,16 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
     align-items: center;
     gap: 5px;
   }
-  /* Icon-only Fetch & Merge + Icon-only CSV */
-  #btnSyncNow.impala-btn.impala-sm {
-    width: 34px;
-    height: 32px;
+  /* Icon-only Fetch & Merge + Icon-only CSV + Icon-only Apply Range */
+  #btnSyncNow.impala-btn.impala-sm,
+  .custom-bar .apply-range-btn.impala-btn.impala-sm {
+    width: 32px;
+    height: 30px;
   }
-  #btnSyncNow.impala-btn.impala-sm .text { display: none; }
-  #btnSyncNow.impala-btn.impala-sm .icon {
+  #btnSyncNow.impala-btn.impala-sm .text,
+  .custom-bar .apply-range-btn.impala-btn.impala-sm .text { display: none; }
+  #btnSyncNow.impala-btn.impala-sm .icon,
+  .custom-bar .apply-range-btn.impala-btn.impala-sm .icon {
     position: static;
     transform: none;
     width: 100%;
@@ -2063,8 +2089,8 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
     border-left: none;
   }
   .icon-btn.icon-only-sm {
-    width: 34px;
-    height: 32px;
+    width: 32px;
+    height: 30px;
     padding: 0;
     display: inline-flex;
     align-items: center;
@@ -2072,6 +2098,25 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
     font-size: 14px;
   }
   .icon-btn.icon-only-sm .btn-lbl { display: none; }
+
+  /* Single-row Custom Date Picker Bar on Mobile: [Date] -> [Date] [✓] */
+  .custom-bar-inner {
+    padding: 7px 10px;
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+  .custom-bar .date-lbl { display: none; }
+  .custom-bar .date-sep-arrow { display: inline; font-size: 12px; }
+  .custom-bar .date-field {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .custom-bar input[type="date"] {
+    width: 100%;
+    min-width: 0;
+    padding: 4px 5px;
+    font-size: 11px;
+  }
 
   /* Details Header: Icon-only Overview button on ONE row beside Title */
   .details-header { margin-bottom: 10px; gap: 8px; }
@@ -2245,6 +2290,8 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
 
 /* Ultra-Narrow Screens (<= 379px): Pure Minimalist Andon Signal -> Color + Name + Yellow Square */
 @media (max-width: 379px) {
+  .p-btn { font-size: 10px; padding: 4px 3px; }
+  .custom-bar input[type="date"] { font-size: 10px; padding: 4px 3px; }
   .mc-pct-pill { display: none; }
   .metric-card {
     min-height: 56px;
