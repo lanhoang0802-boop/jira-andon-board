@@ -525,7 +525,7 @@ function renderDetails() {
   const pills = [
     { key: 'all', label: `All (${card.total_count})`, cls: '' },
     { key: 'over', label: `${card.over_label} (${card.over_count})`, cls: 'b-over' },
-    { key: 'warning', label: `⚠️ ${card.warning_label || 'At Risk'} (${card.warning_count || 0})`, cls: 'b-warn' },
+    { key: 'warning', label: `⚠️ ${card.warning_label || 'At Risk'} (${card.warning_count || 0})`, cls: 'b-warn' + ((card.warning_count || 0) > 0 ? ' has-risk' : '') },
     { key: 'within', label: `${card.within_label} (${card.within_count})`, cls: 'b-within' },
     { key: 'ongoing', label: `${card.ongoing_label} (${card.ongoing_count})`, cls: 'b-ongoing' },
   ];
