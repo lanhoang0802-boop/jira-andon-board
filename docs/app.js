@@ -588,6 +588,7 @@ function showOverview() {
   STATE.focusCaseKey = null;
   document.getElementById('viewOverview').style.display = 'block';
   document.getElementById('viewDetails').style.display = 'none';
+  updateTopbarDetailsSwap();
   syncUrlHash(true);
 }
 
@@ -603,6 +604,7 @@ function openMetricDetails(metricId, bucket = 'all') {
   syncUrlHash(true);
   renderDetails();
   window.scrollTo({ top: 0, behavior: 'smooth' });
+  updateTopbarDetailsSwap();
 }
 
 // ---------------------------------------------------------------------------
@@ -960,6 +962,10 @@ function renderDetails() {
   document.getElementById('detailsTitle').textContent = card.title;
   document.getElementById('detailsSub').textContent =
     `Target ${card.target_label} · Average: ${card.avg_fmt} · ${STATE.payload.period?.label || ''}`;
+  const ct = document.getElementById('crumbTitle');
+  const ca = document.getElementById('crumbAvg');
+  if (ct) ct.textContent = card.title;
+  if (ca) ca.textContent = card.avg_fmt;
 
   const compactLbl = s => String(s || '').replace(/\s*([<>≤≥])\s*/g, '$1').trim();
   const pills = [
@@ -1765,6 +1771,28 @@ function updateTopbarHeightVar() {
   }
 }
 
+let _topbarSwapped = false;
+function updateTopbarDetailsSwap() {
+  const brand = document.getElementById('topbarBrand');
+  const crumb = document.getElementById('topbarDetailsCrumb');
+  if (!brand || !crumb) return;
+
+  let shouldSwap = false;
+  if (STATE.view === 'details') {
+    const hdr = document.querySelector('#viewDetails .details-header');
+    const tb = document.querySelector('.topbar');
+    if (hdr && tb) {
+      const topbarH = tb.getBoundingClientRect().height;
+      shouldSwap = hdr.getBoundingClientRect().bottom <= topbarH + 4;
+    }
+  }
+  if (shouldSwap === _topbarSwapped) return;
+  _topbarSwapped = shouldSwap;
+  brand.style.display = shouldSwap ? 'none' : 'flex';
+  crumb.style.display = shouldSwap ? 'flex' : 'none';
+  updateTopbarHeightVar();
+}
+
 function scheduleNextPoll() {
   if (_pollTimer) clearTimeout(_pollTimer);
   const baseMs = GAS_URL ? 30000 : 20000;
@@ -1792,8 +1820,15 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-window.addEventListener('hashchange', () => applyRouteFromHash(false));
-window.addEventListener('resize', updateTopbarHeightVar);
+window.addEventListener('hashchange', () => {
+  applyRouteFromHash(false);
+  updateTopbarDetailsSwap();
+});
+window.addEventListener('scroll', updateTopbarDetailsSwap, { passive: true });
+window.addEventListener('resize', () => {
+  updateTopbarHeightVar();
+  updateTopbarDetailsSwap();
+});
 if (typeof ResizeObserver !== 'undefined') {
   const tbEl = document.querySelector('.topbar');
   if (tbEl) new ResizeObserver(updateTopbarHeightVar).observe(tbEl);
