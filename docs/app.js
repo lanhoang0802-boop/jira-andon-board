@@ -636,23 +636,26 @@ function renderDetails() {
   document.getElementById('detailsSub').textContent =
     `Target ${card.target_label} · Average: ${card.avg_fmt} · ${STATE.payload.period?.label || ''}`;
 
+  const compactLbl = s => String(s || '').replace(/\s*([<>≤≥])\s*/g, '$1').trim();
   const pills = [
-    { key: 'all', label: `All (${card.total_count})`, cls: '' },
-    { key: 'over', label: `${card.over_label} (${card.over_count})`, cls: 'b-over' },
-    { key: 'warning', label: `⚠️ ${card.warning_label || 'At Risk'} (${card.warning_count || 0})`, cls: 'b-warn' + ((card.warning_count || 0) > 0 ? ' has-risk' : '') },
-    { key: 'within', label: `${card.within_label} (${card.within_count})`, cls: 'b-within' },
-    { key: 'ongoing', label: `${card.ongoing_label} (${card.ongoing_count})`, cls: 'b-ongoing' },
+    { key: 'all', label: `All (${card.total_count})`, title: `All tracked cases (${card.total_count})`, cls: '' },
+    { key: 'over', label: `${compactLbl(card.over_label)} (${card.over_count})`, title: `${card.over_label} — Finished over SLA`, cls: 'b-over' },
+    { key: 'warning', label: `⚠️ Risk (${card.warning_count || 0})`, title: `${card.warning_label || 'At Risk'} — In-progress approaching SLA, act now!`, cls: 'b-warn' + ((card.warning_count || 0) > 0 ? ' has-risk' : '') },
+    { key: 'within', label: `${compactLbl(card.within_label)} (${card.within_count})`, title: `${card.within_label} — Finished within SLA`, cls: 'b-within' },
+    { key: 'ongoing', label: `WIP (${card.ongoing_count})`, title: `${card.ongoing_label || 'On-going'} — In-progress safely within SLA`, cls: 'b-ongoing' },
   ];
   if (card.id === 'client_reply') {
     pills.push({
       key: 'no_reply_closed',
-      label: `📋 Closed · No Reply (${card.no_reply_count || 0})`,
+      label: `No Reply (${card.no_reply_count || 0})`,
+      title: `Closed · Client comment without COO reply (excluded from SLA)`,
       cls: 'b-muted',
     });
   }
   document.getElementById('bucketPills').innerHTML = pills.map(p => `
     <button class="b-pill ${p.cls} ${STATE.activeBucket === p.key ? 'active' : ''}"
-            onclick="STATE.activeBucket='${p.key}'; renderDetails(); updateMobileNav();">
+            title="${esc(p.title)}"
+            onclick="STATE.activeBucket='${p.key}'; renderDetails();">
       ${esc(p.label)}
     </button>
   `).join('');
