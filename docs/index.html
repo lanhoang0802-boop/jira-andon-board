@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="only light">
   <link rel="icon" href="data:,">
   <title>Operations Andon Board — Bright Caro Paper-Matte</title>
-  <link rel="stylesheet" href="styles.css?v=20261213-cloud10">
+  <link rel="stylesheet" href="styles.css?v=20261213-cloud11">
 </head>
 <body>
   <!-- Sticky Top Command Bar (Flat Paper-Matte) -->
@@ -39,7 +39,7 @@
             <span class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></span>
           </button>
           <button class="icon-btn hide-sm" id="btnSurfaceMode" onclick="toggleSurfaceMode()" title="Switch between Full Matte Paper and Soft Tinted Paper cards">📄 Full Matte</button>
-          <button class="icon-btn" onclick="exportCsv()" title="Export current period to CSV">⬇ CSV</button>
+          <button class="icon-btn icon-only-sm" onclick="exportCsv()" title="Export current period to CSV"><span class="btn-ico">⬇</span><span class="btn-lbl"> CSV</span></button>
           <button class="icon-btn hide-sm" id="btnTvMode" onclick="toggleTvMode()" title="Fullscreen TV Wallboard mode">📺 TV</button>
         </div>
       </div>
@@ -93,7 +93,7 @@
     <section id="viewDetails" style="display: none;">
       <div class="details-header">
         <div class="details-header-left">
-          <button class="impala-btn" onclick="showOverview()" title="Back to Andon Board Overview">
+          <button class="impala-btn overview-back-btn" onclick="showOverview()" title="Back to Andon Board Overview">
             <span class="text">Overview</span>
             <span class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg></span>
           </button>
@@ -101,10 +101,6 @@
             <h2 id="detailsTitle">Client Comment Reply</h2>
             <div class="details-sub" id="detailsSub">Target &lt; 30 min · Avg —</div>
           </div>
-        </div>
-        <div class="details-expand-btns">
-          <button class="icon-btn" onclick="expandAllDetailRows()">⊞ Expand All</button>
-          <button class="icon-btn" onclick="collapseAllDetailRows()">⊟ Collapse All</button>
         </div>
       </div>
 
@@ -117,6 +113,13 @@
       </div>
 
       <div class="details-cards-stack" id="casesGrid"></div>
+
+      <!-- Compact Floating Bottom-Right Quick Controls (Expand / Collapse / Back to Top) -->
+      <div class="details-float-dock" aria-label="List controls">
+        <button class="dfd-btn" onclick="expandAllDetailRows()" title="Expand All rows">⊞</button>
+        <button class="dfd-btn" onclick="collapseAllDetailRows()" title="Collapse All rows">⊟</button>
+        <button class="dfd-btn dfd-top" onclick="window.scrollTo({ top: 0, behavior: 'smooth' })" title="Back to Top">↑</button>
+      </div>
     </section>
   </main>
 
@@ -130,7 +133,7 @@
     <span class="quota-pill" id="quotaPill" style="display:none;" title="Daily Google Apps Script trigger quota usage (logged in Andon_Quota_Log tab)">⏱ Quota: —</span>
   </footer>
 
-  <script src="config.js?v=20261213-cloud10"></script>
-  <script src="app.js?v=20261213-cloud10"></script>
+  <script src="config.js?v=20261213-cloud11"></script>
+  <script src="app.js?v=20261213-cloud11"></script>
 </body>
 </html>
