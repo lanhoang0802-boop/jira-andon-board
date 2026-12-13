@@ -1,0 +1,1201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="only light">
+<link rel="icon" href="data:,">
+<title>Bright Caro Paper-Matte — Andon Display Board</title>
+<style>
+  :root {
+    --sans: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+
+    /* Paper-Matte Palette */
+    --paper-bg: #f6f4ee;
+    --paper-card: #fcfbf8;
+    --paper-plate: #f2efe7;
+    --paper-border: #d5d0c5;
+    --paper-border-strong: #b9b2a4;
+    --ink: #1c1917;
+    --ink-muted: #57534e;
+    --ink-soft: #78716c;
+
+    /* 4 Distinct Matte Counter Square Colors (Red / Yellow / Green / Blue) */
+    --sq-over-bg: #fee2e2;
+    --sq-over-bd: #f5a9a9;
+    --sq-over-fg: #991b1b;
+    --sq-over-bar: #dc2626;
+
+    --sq-warn-bg: #fef3c7;
+    --sq-warn-bd: #f5c96b;
+    --sq-warn-fg: #92400e;
+    --sq-warn-bar: #d97706;
+
+    --sq-ok-bg: #dcfce7;
+    --sq-ok-bd: #86e5a8;
+    --sq-ok-fg: #14532d;
+    --sq-ok-bar: #16a34a;
+
+    --sq-wip-bg: #dbeafe;
+    --sq-wip-bd: #93c5fd;
+    --sq-wip-fg: #1e3a8a;
+    --sq-wip-bar: #2563eb;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%;
+    font-family: var(--sans);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    overflow: hidden;
+  }
+
+  /* =========================================================================
+     MATTE ENGINEERING CARO GRAPH PAPER BACKGROUND (FLAT, ZERO GLARE)
+     ========================================================================= */
+  body {
+    background-color: var(--paper-bg);
+    background-image:
+      linear-gradient(to right, rgba(68, 64, 60, 0.065) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(68, 64, 60, 0.065) 1px, transparent 1px),
+      linear-gradient(to right, rgba(68, 64, 60, 0.11) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(68, 64, 60, 0.11) 1px, transparent 1px);
+    background-size: 28px 28px, 28px 28px, 140px 140px, 140px 140px;
+  }
+
+  /* Subtle organic matte paper fiber overlay (zero 3D gloss) */
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 999;
+    opacity: 0.025;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+
+  /* =========================================================================
+     MAIN SHELL & FLAT PAPER CHASSIS
+     ========================================================================= */
+  .shell {
+    height: 100vh;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .andon-chassis {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--paper-card);
+    border: 1.5px solid var(--paper-border);
+    border-radius: 10px;
+    padding: 12px 16px 10px;
+    /* Crisp paper-on-desk contact shadow only — no heavy 3D drop shadow */
+    box-shadow: 0 1px 3px rgba(28, 25, 23, 0.05);
+  }
+
+  /* =========================================================================
+     BOARD HEADER (MATTE FLAT CONTROLS)
+     ========================================================================= */
+  .board-hdr {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1.5px solid var(--paper-border);
+  }
+
+  .hdr-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  /* Flat Matte Filter Checkboxes (OK / WARN / CALL) */
+  .paper-chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    background: var(--paper-plate);
+    border: 1px solid var(--paper-border);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--ink);
+    user-select: none;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .paper-chk:hover { border-color: var(--paper-border-strong); }
+  .paper-chk input { display: none; }
+  .paper-chk .dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    border: 1.5px solid var(--chk-col);
+    background: transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.14s;
+  }
+  .paper-chk input:checked + .dot {
+    background: var(--chk-col);
+  }
+  .paper-chk input:checked + .dot::after {
+    content: "";
+    width: 3px;
+    height: 6px;
+    border: solid #fff;
+    border-width: 0 1.8px 1.8px 0;
+    transform: rotate(45deg) translate(-0.5px, -0.5px);
+  }
+
+  /* Center Title */
+  .title-wrap {
+    text-align: center;
+  }
+  .board-main-title {
+    font-size: clamp(18px, 2vw, 25px);
+    font-weight: 900;
+    letter-spacing: 2.2px;
+    text-transform: uppercase;
+    color: var(--ink);
+    line-height: 1.1;
+  }
+  .board-sub {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--ink-soft);
+    margin-top: 2px;
+    letter-spacing: 0.4px;
+  }
+
+  /* Right Controls */
+  .hdr-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Flat Live Pulse Indicator */
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: 6px;
+    background: var(--paper-plate);
+    border: 1px solid var(--paper-border);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 800;
+    color: var(--ink-muted);
+  }
+  .live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #16a34a;
+    animation: flatPulse 2s ease-in-out infinite;
+  }
+  @keyframes flatPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+
+  /* Flattened Paper Glider Radio Tabs (Uiverse Radio #1 adapted to Matte Paper) */
+  .paper-radio {
+    display: inline-flex;
+    position: relative;
+    background: var(--paper-plate);
+    border: 1px solid var(--paper-border);
+    padding: 3px;
+    border-radius: 7px;
+  }
+  .paper-radio input { display: none; }
+  .paper-radio label {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    width: 56px;
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--ink-muted);
+    cursor: pointer;
+    transition: color 0.15s;
+  }
+  .paper-radio input:checked + label { color: var(--ink); }
+  .paper-radio .glider {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    height: 24px;
+    width: 56px;
+    background: #ffffff;
+    border: 1px solid var(--paper-border-strong);
+    border-radius: 5px;
+    z-index: 1;
+    transition: transform 0.2s ease-out;
+  }
+  .paper-radio input[data-idx="0"]:checked ~ .glider { transform: translateX(0); }
+  .paper-radio input[data-idx="1"]:checked ~ .glider { transform: translateX(56px); }
+  .paper-radio input[data-idx="2"]:checked ~ .glider { transform: translateX(112px); }
+
+  /* Flat Paper Search Input */
+  .paper-input {
+    height: 30px;
+    width: 148px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid var(--paper-border);
+    background: #ffffff;
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    outline: none;
+    transition: border-color 0.14s;
+  }
+  .paper-input::placeholder { color: #a8a29e; }
+  .paper-input:focus { border-color: #44403c; }
+
+  /* Flat Paper Action Buttons */
+  .paper-btn {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 6px;
+    border: 1px solid var(--paper-border-strong);
+    background: #ffffff;
+    color: var(--ink);
+    font-size: 11px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .paper-btn:hover { background: var(--paper-plate); border-color: #57534e; }
+  .paper-btn.is-active {
+    background: var(--ink);
+    color: #fcfbf8;
+    border-color: var(--ink);
+  }
+
+  /* =========================================================================
+     4 x 8 MATRIX GRID (ZERO SCROLL ON DESKTOP · GROUPED BY DEPT ON MOBILE)
+     ========================================================================= */
+  .matrix-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 142px repeat(8, minmax(0, 1fr));
+    grid-template-rows: 28px repeat(4, minmax(0, 1fr));
+    gap: 9px;
+    align-items: stretch;
+  }
+  .col-hdr-row, .dept-group, .dept-cards { display: contents; }
+  .mob-col-tag { display: none; }
+
+  /* Column Number Tabs (Flat Index Card Style) */
+  .col-num {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--paper-plate);
+    color: var(--ink-muted);
+    border: 1px solid var(--paper-border);
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    font-weight: 900;
+    letter-spacing: 0.8px;
+  }
+
+  /* Left Department Plates (Matte Printed Label) */
+  .row-plate {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: var(--paper-plate);
+    color: var(--ink);
+    border: 1px solid var(--paper-border);
+    border-left: 4px solid #57534e;
+    border-radius: 6px;
+    padding: 6px 8px;
+    text-align: center;
+  }
+  .row-plate b {
+    font-size: 12px;
+    font-weight: 900;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    line-height: 1.2;
+  }
+  .row-plate small {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--ink-soft);
+    margin-top: 3px;
+  }
+
+  /* =========================================================================
+     MATTE PAPER KPI CARD (FLAT — ZERO 3D BEVEL / ZERO GLOSS / ZERO GLOW)
+     ========================================================================= */
+  .led-card {
+    position: relative;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 7px 7px 6px;
+    border-radius: 7px;
+    min-height: 0;
+    /* Matte solid paper card color */
+    background: var(--c-matte);
+    color: var(--c-fg);
+    border: 1.5px solid var(--c-border);
+    transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+  }
+  .led-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--ink);
+    z-index: 30;
+  }
+
+  /* Optional "Soft Paper Tint" mode (toggleable in header) */
+  body.mode-soft .led-card:not(.is-off) {
+    background: var(--c-paper-tint);
+    color: var(--ink);
+    border: 1.5px solid var(--c-border);
+    border-top: 5px solid var(--c-matte);
+  }
+  body.mode-soft .led-card:not(.is-off) .led-code { color: var(--ink-muted); }
+  body.mode-soft .led-card:not(.is-off) .led-pct-pill {
+    background: var(--c-matte);
+    color: var(--c-fg);
+  }
+  body.mode-soft .led-card:not(.is-off) .led-val { color: var(--ink); }
+
+  /* Standby / Future Slot (Flat Matte Gray Paper) */
+  .led-card.is-off {
+    background: #ece9e1;
+    color: #78716c;
+    border: 1.5px dashed #c8c2b6;
+    cursor: default;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    gap: 2px;
+  }
+  .led-card.is-off:hover { transform: none; border-color: #c8c2b6; }
+
+  /* Severity-scaled wiggle + fast wide crimson glow on Red (<80%) | slower tighter amber glow on Yellow (80-89%) */
+  @keyframes severityWiggle {
+    0%, 100% { transform: translate(0, 0) rotate(0deg); }
+    12% { transform: translate(calc(var(--wig-x, 1px) * -1), 0) rotate(calc(var(--wig-deg, 1deg) * -1)); }
+    24% { transform: translate(var(--wig-x, 1px), 0) rotate(var(--wig-deg, 1deg)); }
+    36% { transform: translate(calc(var(--wig-x, 1px) * -0.8), 0) rotate(calc(var(--wig-deg, 1deg) * -0.8)); }
+    48% { transform: translate(calc(var(--wig-x, 1px) * 0.6), 0) rotate(calc(var(--wig-deg, 1deg) * 0.6)); }
+    60% { transform: translate(0, 0) rotate(0deg); }
+  }
+  @keyframes redGlowPulse {
+    0%, 100% { box-shadow: 0 0 0 1px rgba(198, 52, 52, 0.22), 0 0 7px 1px rgba(214, 52, 52, 0.20); }
+    50% { box-shadow: 0 0 0 4px rgba(198, 52, 52, 0.34), 0 0 var(--glow-blur, 22px) var(--glow-spread, 6px) rgba(214, 52, 52, 0.48); }
+  }
+  @keyframes yellowGlowPulse {
+    0%, 100% { box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.14), 0 0 4px 0 rgba(226, 184, 56, 0.14); }
+    50% { box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.26), 0 0 12px 2px rgba(234, 179, 8, 0.36); }
+  }
+  .led-card.is-alarm {
+    animation:
+      severityWiggle var(--wig-dur, 1.4s) ease-in-out infinite,
+      redGlowPulse var(--glow-dur, 1.1s) ease-in-out infinite;
+    transform-origin: center center;
+  }
+  .led-card.is-warn-card {
+    animation: yellowGlowPulse var(--glow-dur, 2.3s) ease-in-out infinite;
+  }
+  .led-card.is-alarm:hover,
+  .led-card.is-warn-card:hover {
+    animation-play-state: paused;
+    transform: translateY(-2px);
+  }
+
+  /* Card Top Strip: Code Left + Percentage Right */
+  .card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    width: 100%;
+  }
+  .led-code {
+    font-size: clamp(9.5px, 1.1vh, 11.5px);
+    font-weight: 900;
+    letter-spacing: 0.45px;
+    text-transform: uppercase;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .led-pct-pill {
+    font-family: var(--mono);
+    font-size: clamp(9.5px, 1.05vh, 11px);
+    font-weight: 900;
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.24);
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .led-card.is-light-fg .led-pct-pill {
+    background: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+  }
+  .led-card.is-dark-fg .led-pct-pill {
+    background: rgba(28, 25, 23, 0.12);
+    color: #1c1917;
+  }
+
+  /* Center Average Value */
+  .card-mid {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    padding: 2px 0;
+  }
+  .led-val {
+    font-family: var(--mono);
+    font-size: clamp(17px, 2.5vh, 27px);
+    font-weight: 900;
+    letter-spacing: -0.7px;
+    line-height: 1.05;
+    text-align: center;
+  }
+
+  /* =========================================================================
+     3 SEPARATE COLORED SQUARES AT THE BOTTOM INSIDE EACH CARD
+     (OVER = Red | OK = Green | WIP = Blue)
+     ========================================================================= */
+  .tri-tray {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    padding: 2px 0 0;
+    background: transparent;
+    border: none;
+  }
+
+  .tri-sq {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 2px;
+    border-radius: 5px;
+    border: 1px solid rgba(28, 25, 23, 0.18);
+    border-top: 2.5px solid transparent;
+    line-height: 1;
+    min-width: 0;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.65),
+      inset 0 -2px 0 rgba(28, 25, 23, 0.16),
+      0 2px 5px rgba(28, 25, 23, 0.22),
+      0 1px 2px rgba(28, 25, 23, 0.14);
+  }
+  .tri-sq b {
+    font-family: var(--mono);
+    font-size: clamp(12px, 1.55vh, 16px);
+    font-weight: 900;
+    line-height: 1;
+  }
+
+  /* Square 1: OVER SLA (Matte Red Paper Square) */
+  .tri-sq.sq-over {
+    background: var(--sq-over-bg);
+    border-color: var(--sq-over-bd);
+    border-top-color: var(--sq-over-bar);
+    color: var(--sq-over-fg);
+  }
+  /* Square 2: AT RISK WARNING (Matte Yellow Paper Square — urgent beacon when active!) */
+  .tri-sq.sq-warn {
+    position: relative;
+    background: var(--sq-warn-bg);
+    border-color: var(--sq-warn-bd);
+    border-top-color: var(--sq-warn-bar);
+    color: var(--sq-warn-fg);
+  }
+  @keyframes warnSquareBeacon {
+    0%, 100% {
+      background: #fef3c7;
+      transform: scale(1);
+      box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.34), 0 0 0 0 rgba(245, 158, 11, 0.28);
+    }
+    50% {
+      background: #fde047;
+      transform: scale(1.06);
+      box-shadow: 0 0 0 2.5px rgba(217, 119, 6, 0.42), 0 0 11px 2px rgba(245, 158, 11, 0.48);
+    }
+  }
+  @keyframes warnDotPing {
+    0%   { transform: scale(0.9); opacity: 1; }
+    70%  { transform: scale(1.7); opacity: 0.25; }
+    100% { transform: scale(0.9); opacity: 1; }
+  }
+  .tri-sq.sq-warn.has-active {
+    border-color: #b45309;
+    border-top-color: #b45309;
+    color: #78350f;
+    z-index: 2;
+    animation: warnSquareBeacon 1.05s ease-in-out infinite;
+  }
+  .tri-sq.sq-warn.has-active::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #d97706;
+    box-shadow: 0 0 0 1px #fff;
+    animation: warnDotPing 1.05s ease-out infinite;
+  }
+  /* Square 3: ON-TIME OK (Matte Green Paper Square) */
+  .tri-sq.sq-ok {
+    background: var(--sq-ok-bg);
+    border-color: var(--sq-ok-bd);
+    border-top-color: var(--sq-ok-bar);
+    color: var(--sq-ok-fg);
+  }
+  /* Square 3: ON-GOING WIP (Matte Blue Paper Square) */
+  .tri-sq.sq-wip {
+    background: var(--sq-wip-bg);
+    border-color: var(--sq-wip-bd);
+    border-top-color: var(--sq-wip-bar);
+    color: var(--sq-wip-fg);
+  }
+  /* Dim zero counts slightly so non-zero alerts pop cleanly without losing legibility */
+  .tri-sq.is-zero b { opacity: 0.45; }
+
+  /* =========================================================================
+     FLAT PAPER HOVER TOOLTIP
+     ========================================================================= */
+  .led-tip {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%) translateY(4px);
+    min-width: 205px;
+    padding: 9px 11px;
+    border-radius: 7px;
+    background: #fcfbf8;
+    color: var(--ink);
+    border: 1.5px solid #44403c;
+    box-shadow: 0 4px 12px rgba(28, 25, 23, 0.12);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease, transform 0.14s ease;
+    z-index: 90;
+    text-align: left;
+    font-size: 11px;
+    line-height: 1.45;
+  }
+  .led-card:hover .led-tip {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+  /* Keep top-row tooltips inside viewport by dropping downward */
+  .led-card.tip-below .led-tip {
+    bottom: auto;
+    top: calc(100% + 8px);
+    transform: translateX(-50%) translateY(-4px);
+  }
+  .led-card.tip-below:hover .led-tip {
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* =========================================================================
+     BOTTOM FOOTER LEGEND (EXPLAINS THE 3 COLORED SQUARES + SEED)
+     ========================================================================= */
+  .board-ftr {
+    flex: 0 0 auto;
+    margin-top: 9px;
+    padding-top: 7px;
+    border-top: 1px solid var(--paper-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--ink-muted);
+  }
+  .sq-legend {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .sq-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 800;
+  }
+  .sq-swatch {
+    width: 13px;
+    height: 13px;
+    border-radius: 3px;
+    display: inline-block;
+    border: 1px solid;
+    border-top-width: 2.5px;
+  }
+  .sw-over { background: var(--sq-over-bg); border-color: var(--sq-over-bd); border-top-color: var(--sq-over-bar); }
+  .sw-warn { background: var(--sq-warn-bg); border-color: var(--sq-warn-bd); border-top-color: var(--sq-warn-bar); }
+  .sw-ok   { background: var(--sq-ok-bg);   border-color: var(--sq-ok-bd);   border-top-color: var(--sq-ok-bar); }
+  .sw-wip  { background: var(--sq-wip-bg);  border-color: var(--sq-wip-bd);  border-top-color: var(--sq-wip-bar); }
+
+  /* =========================================================================
+     FLAT PAPER INSPECTION MODAL
+     ========================================================================= */
+  .modal-bg {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(28, 25, 23, 0.42);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .modal-bg.open { display: flex; }
+  .modal-card {
+    width: min(460px, 100%);
+    border-radius: 10px;
+    padding: 20px;
+    background: #fcfbf8;
+    color: var(--ink);
+    border: 1.5px solid var(--paper-border-strong);
+    box-shadow: 0 12px 32px rgba(28, 25, 23, 0.16);
+  }
+
+  /* =========================================================================
+     RESPONSIVE MOBILE & TABLET LAYOUT (PLACED LAST SO OVERRIDES ALWAYS WIN)
+     ========================================================================= */
+  @media (max-width: 980px) {
+    html, body { overflow: auto; height: auto; }
+    .shell { height: auto; min-height: 100vh; padding: 8px; }
+    .andon-chassis { padding: 10px; }
+    .matrix-grid { display: flex; flex-direction: column; gap: 14px; }
+    .col-hdr-row { display: none; }
+    .dept-group { display: flex; flex-direction: column; gap: 8px; }
+    .row-plate {
+      flex-direction: row; justify-content: space-between; align-items: center;
+      text-align: left; padding: 8px 12px;
+    }
+    .row-plate small { margin-top: 0; }
+    .dept-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .led-card { min-height: 108px; }
+    .led-card.is-off { display: none; }
+    .mob-col-tag {
+      display: inline-block; font-family: var(--mono); font-size: 9.5px; font-weight: 800;
+      opacity: 0.65; margin-right: 4px;
+    }
+  }
+  @media (max-width: 560px) {
+    .dept-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .board-hdr { justify-content: center; gap: 8px; }
+    .hdr-left, .hdr-controls { justify-content: center; }
+    .paper-input { width: 130px; }
+  }
+
+  /* Desktop "Phone Preview" toggle so you can inspect exact phone layout on PC */
+  html:has(body.phone-preview), body.phone-preview { overflow: auto; height: auto; }
+  body.phone-preview .shell {
+    height: auto; min-height: 100vh;
+    max-width: 412px; margin: 12px auto; padding: 8px;
+  }
+  body.phone-preview .andon-chassis {
+    padding: 10px; border-radius: 20px; border: 3px solid #44403c;
+  }
+  body.phone-preview .board-hdr { justify-content: center; gap: 8px; }
+  body.phone-preview .hdr-left, body.phone-preview .hdr-controls { justify-content: center; }
+  body.phone-preview .board-main-title { font-size: 18px; letter-spacing: 1.5px; }
+  body.phone-preview .matrix-grid { display: flex; flex-direction: column; gap: 14px; }
+  body.phone-preview .col-hdr-row { display: none; }
+  body.phone-preview .dept-group { display: flex; flex-direction: column; gap: 8px; }
+  body.phone-preview .row-plate {
+    flex-direction: row; justify-content: space-between; align-items: center;
+    text-align: left; padding: 8px 12px;
+  }
+  body.phone-preview .row-plate small { margin-top: 0; }
+  body.phone-preview .dept-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  body.phone-preview .led-card { min-height: 112px; }
+  body.phone-preview .led-card.is-off { display: none; }
+  body.phone-preview .mob-col-tag {
+    display: inline-block; font-family: var(--mono); font-size: 9.5px; font-weight: 800;
+    opacity: 0.65; margin-right: 4px;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <section class="andon-chassis">
+    <!-- Header -->
+    <header class="board-hdr">
+      <div class="hdr-left">
+        <label class="paper-chk" style="--chk-col:#2e8b57;">
+          <input type="checkbox" checked onchange="FILTER.ok=this.checked;renderMatrix()">
+          <span class="dot"></span>OK ≥90%
+        </label>
+        <label class="paper-chk" style="--chk-col:#d99a1e;">
+          <input type="checkbox" checked onchange="FILTER.warn=this.checked;renderMatrix()">
+          <span class="dot"></span>WARN 80–89%
+        </label>
+        <label class="paper-chk" style="--chk-col:#c93b3b;">
+          <input type="checkbox" checked onchange="FILTER.call=this.checked;renderMatrix()">
+          <span class="dot"></span>CALL &lt;80%
+        </label>
+      </div>
+
+      <div class="title-wrap">
+        <div class="board-main-title">ANDON DISPLAY BOARD</div>
+        <div class="board-sub" id="boardSub">BRIGHT CARO PAPER-MATTE · 4 DEPTS × 8 COLS · VIETNAM TIME (UTC+7)</div>
+      </div>
+
+      <div class="hdr-controls">
+        <span class="live-pill"><span class="live-dot"></span><span id="liveLabel">DEMO 32</span></span>
+
+        <div class="paper-radio" title="Timeframe (VN Time)">
+          <input type="radio" id="tf0" name="tf" data-idx="0" checked onchange="onRangeChange('daily')"><label for="tf0">Daily</label>
+          <input type="radio" id="tf1" name="tf" data-idx="1" onchange="onRangeChange('week')"><label for="tf1">Week</label>
+          <input type="radio" id="tf2" name="tf" data-idx="2" onchange="onRangeChange('month')"><label for="tf2">Month</label>
+          <span class="glider"></span>
+        </div>
+
+        <input class="paper-input" id="filterInp" placeholder="Filter KPI..." oninput="FILTER.query=this.value.toLowerCase();renderMatrix()">
+
+        <button class="paper-btn" id="tintBtn" onclick="toggleSurface()" title="Compare Full Matte Card vs Soft Tinted Paper Card">📄 Full Matte</button>
+        <button class="paper-btn" id="phoneBtn" onclick="togglePhonePreview()" title="Preview how this board adapts on a mobile phone">📱 Phone</button>
+        <button class="paper-btn" id="liveBtn" onclick="toggleLiveJira()" title="Load live Jira numbers into REPLY, QSTBL, FIX">⚡ Live Jira</button>
+        <button class="paper-btn" onclick="rerollSeed()" title="Generate fresh random seed">🎲 Re-Roll</button>
+      </div>
+    </header>
+
+    <!-- 4 x 8 Matrix -->
+    <div class="matrix-grid" id="matrixMount"></div>
+
+    <!-- Footer Legend -->
+    <footer class="board-ftr">
+      <div class="sq-legend">
+        <span><b>BOTTOM 4 SQUARES INSIDE EACH CARD:</b></span>
+        <span class="sq-key"><span class="sq-swatch sw-over"></span>RED = Over SLA</span>
+        <span class="sq-key"><span class="sq-swatch sw-warn"></span>YELLOW = At Risk (Act Now)</span>
+        <span class="sq-key"><span class="sq-swatch sw-ok"></span>GREEN = On-Time</span>
+        <span class="sq-key"><span class="sq-swatch sw-wip"></span>BLUE = On-Going</span>
+      </div>
+      <span id="seedInfo">SEED: 73-16-84-29-55-68</span>
+    </footer>
+  </section>
+</div>
+
+<!-- Click-Card Inspection Modal -->
+<div class="modal-bg" id="modalBg" onclick="if(event.target===this) closeModal()">
+  <div class="modal-card" id="modalCard"></div>
+</div>
+
+<script>
+// Continuous Matte Paper Palette: Red (<80%) -> Ochre/Yellow (80-89%) -> Sage/Emerald Green (90-100%)
+// Slightly desaturated, print-ink tones so cards look like tactile matte paper rather than glossy neon plastic
+const MATTE_STOPS = [
+  { p: 0,   r: 198, g: 52,  b: 52  }, // Deep Matte Crimson
+  { p: 65,  r: 214, g: 72,  b: 64  }, // Matte Vermilion Red
+  { p: 80,  r: 224, g: 146, b: 44  }, // Matte Amber Ochre
+  { p: 85,  r: 226, g: 184, b: 56  }, // Matte Mustard Yellow
+  { p: 90,  r: 78,  g: 168, b: 92  }, // Matte Leaf Green
+  { p: 100, r: 47,  g: 158, b: 84  }, // Matte Botanical Green
+];
+
+function pctColor(raw) {
+  const pct = Math.max(0, Math.min(100, raw));
+  let lo = MATTE_STOPS[0], hi = MATTE_STOPS[MATTE_STOPS.length - 1];
+  for (let i = 0; i < MATTE_STOPS.length - 1; i++) {
+    if (pct >= MATTE_STOPS[i].p && pct <= MATTE_STOPS[i + 1].p) {
+      lo = MATTE_STOPS[i]; hi = MATTE_STOPS[i + 1]; break;
+    }
+  }
+  const t = (pct - lo.p) / Math.max(1, hi.p - lo.p);
+  const r = Math.round(lo.r + (hi.r - lo.r) * t);
+  const g = Math.round(lo.g + (hi.g - lo.g) * t);
+  const b = Math.round(lo.b + (hi.b - lo.b) * t);
+
+  // Crisp darker matte border edge
+  const bdR = Math.round(r * 0.76), bdG = Math.round(g * 0.76), bdB = Math.round(b * 0.76);
+  // Soft paper tint (for optional Soft Paper mode)
+  const tintR = Math.round(252 - (255 - r) * 0.14);
+  const tintG = Math.round(251 - (255 - g) * 0.14);
+  const tintB = Math.round(248 - (255 - b) * 0.14);
+
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  const isDarkFg = luma > 154;
+
+  return {
+    matte: `rgb(${r},${g},${b})`,
+    border: `rgb(${bdR},${bdG},${bdB})`,
+    paperTint: `rgb(${tintR},${tintG},${tintB})`,
+    fg: isDarkFg ? '#1c1917' : '#ffffff',
+    fgClass: isDarkFg ? 'is-dark-fg' : 'is-light-fg',
+    band: pct >= 90 ? 'ok' : (pct >= 80 ? 'warn' : 'call'),
+  };
+}
+
+// 4 Departments x 8 Columns (Col 05 = Standby Future Slot)
+const ROWS = [
+  {
+    dept: 'CLIENT / APC', sub: 'COMMS SLA', accent: '#2563eb',
+    cols: [
+      { code: 'REPLY', full: 'Client Comment Reply', target: '<30m', unit: 'm', base: 22, liveKey: 'client_reply' },
+      { code: 'VIP',   full: 'VIP Client Reply',     target: '<15m', unit: 'm', base: 11 },
+      { code: 'ACK',   full: 'First Receipt ACK',    target: '<10m', unit: 'm', base: 7  },
+      { code: 'ESCAL', full: 'Escalation Handle',    target: '<25m', unit: 'm', base: 19 },
+      null,
+      { code: 'INTK',  full: 'Order Intake Parse',   target: '<15m', unit: 'm', base: 10 },
+      { code: 'CLRFY', full: 'Client Clarification', target: '<20m', unit: 'm', base: 15 },
+      { code: 'CSAT',  full: 'Client Satisfaction',  target: '≥95%', unit: '%', base: 94 },
+    ]
+  },
+  {
+    dept: 'QS / QUALITY', sub: 'ASSESSMENT', accent: '#7c3aed',
+    cols: [
+      { code: 'QSTBL', full: 'QS Assessment Table',  target: '<10m', unit: 'm', base: 7.5, liveKey: 'qs_assessment' },
+      { code: 'FTR',   full: 'First-Time Right',     target: '≥95%', unit: '%', base: 93  },
+      { code: 'BRDLN', full: 'Borderline Review',    target: '<15m', unit: 'm', base: 12  },
+      { code: 'QC1',   full: 'QC Stage 1 Check',     target: '<12m', unit: 'm', base: 9   },
+      null,
+      { code: 'QC2',   full: 'QC Stage 2 Audit',     target: '<20m', unit: 'm', base: 16  },
+      { code: 'DEV%',  full: 'Deviation Rate',       target: '<5%',  unit: '%', base: 94  },
+      { code: 'GNPA',  full: 'GnPA Turnaround',      target: '<30m', unit: 'm', base: 24  },
+    ]
+  },
+  {
+    dept: 'PRODUCTION', sub: 'EDIT SPEED', accent: '#0d9488',
+    cols: [
+      { code: 'FIX',   full: 'Fixing Speed / Out',   target: '<7m/o', unit: 'm/o', base: 6, liveKey: 'fixing_speed' },
+      { code: 'HDR',   full: 'HDR Photo Speed',      target: '<5m/o', unit: 'm/o', base: 4.5 },
+      { code: 'BASIC', full: 'Basic Photo Speed',    target: '<3m/o', unit: 'm/o', base: 2.6 },
+      { code: 'FLPLN', full: 'Floorplan Speed',      target: '<45m',  unit: 'm',   base: 38  },
+      null,
+      { code: 'VIDEO', full: 'Video Edit Speed',     target: '<90m',  unit: 'm',   base: 72  },
+      { code: 'VSTG',  full: 'Virtual Staging',      target: '<60m',  unit: 'm',   base: 50  },
+      { code: 'PACE',  full: 'Shift Output Pace',    target: '≥90%',  unit: '%',   base: 92  },
+    ]
+  },
+  {
+    dept: 'DELIVERY', sub: 'LOGISTICS', accent: '#d97706',
+    cols: [
+      { code: 'DEADL', full: 'Post-Prod Deadlines',  target: '<1h',   unit: '%', base: 96 },
+      { code: 'SYNC',  full: 'Delivery Upload Sync', target: '<10m',  unit: 'm', base: 6  },
+      { code: 'REOP',  full: 'Re-open Prevention',   target: '≥95%',  unit: '%', base: 95 },
+      { code: 'DROPX', full: 'Dropbox Link Check',   target: '<5m',   unit: 'm', base: 3  },
+      null,
+      { code: 'VITEC', full: 'Vitec Transfer SLA',   target: '<10m',  unit: 'm', base: 7  },
+      { code: 'RUSH',  full: 'Rush Order On-Time',   target: '≥98%',  unit: '%', base: 96 },
+      { code: 'CLOSE', full: 'Ticket Auto-Close',    target: '<15m',  unit: 'm', base: 9  },
+    ]
+  }
+];
+
+let SEED = [73, 16, 84, 29, 55, 68];
+let FILTER = { ok: true, warn: true, call: true, query: '' };
+let RANGE = 'daily';
+let SOFT_MODE = false;
+let LIVE_MODE = false;
+let LIVE_API_DATA = null;
+let MATRIX_DATA = [];
+
+function rngFrom(pairs) {
+  let a = pairs.reduce((acc, n, i) => (acc * 43 + n * (i + 17)) >>> 0, 2166136261);
+  return () => {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function fmtSecShort(sec, isPerOut) {
+  if (sec == null || isNaN(sec)) return '—';
+  const m = sec / 60;
+  let s = m >= 60 ? `${(m / 60).toFixed(1)}h` : `${m < 10 ? m.toFixed(1) : Math.round(m)}m`;
+  if (isPerOut) s += '/o';
+  return s;
+}
+
+function buildMatrix() {
+  const rng = rngFrom(SEED);
+  MATRIX_DATA = ROWS.map(row => ({
+    ...row,
+    items: row.cols.map((m, ci) => {
+      if (!m) return { off: true, colNum: String(ci + 1).padStart(2, '0') };
+
+      // If Live Jira mode is enabled and this cell maps to one of the 3 live Jira cards
+      if (LIVE_MODE && LIVE_API_DATA && Array.isArray(LIVE_API_DATA.cards) && m.liveKey) {
+        const lm = LIVE_API_DATA.cards.find(c => c.id === m.liveKey);
+        if (lm) {
+          const over = lm.over_count ?? 0;
+          const warn = lm.warning_count ?? 0;
+          const ok = lm.within_count ?? 0;
+          const wip = lm.ongoing_count ?? 0;
+          const pct = lm.compliance_pct != null ? Math.round(lm.compliance_pct) : 100;
+          const shortVal = fmtSecShort(lm.avg_sec, m.unit === 'm/o');
+          return {
+            ...m, off: false, isLive: true,
+            colNum: String(ci + 1).padStart(2, '0'),
+            pct, over, warn, ok, wip, shortVal, dept: row.dept
+          };
+        }
+      }
+
+      const r = rng();
+      let pct;
+      if (r < 0.16) pct = Math.floor(38 + rng() * 41);
+      else if (r < 0.34) pct = Math.floor(80 + rng() * 10);
+      else pct = Math.floor(90 + rng() * 11);
+
+      const total = 8 + Math.floor(rng() * 95);
+      const ok = Math.round(total * pct / 100);
+      const over = Math.max(0, total - ok);
+      const warn = rng() < 0.35 ? (1 + Math.floor(rng() * 3)) : 0;
+      const wip = Math.floor(rng() * 7);
+      const mult = pct >= 90 ? (0.6 + rng() * 0.28) : (pct >= 80 ? (0.88 + rng() * 0.2) : (1.2 + rng() * 0.65));
+      let shortVal = '';
+      if (m.unit === '%') shortVal = `${pct}%`;
+      else {
+        const mins = Math.max(0.5, m.base * mult);
+        shortVal = mins >= 60 ? `${(mins / 60).toFixed(1)}h` : `${mins < 10 ? mins.toFixed(1) : Math.round(mins)}m`;
+        if (m.unit === 'm/o') shortVal += '/o';
+      }
+      return { ...m, off: false, isLive: false, colNum: String(ci + 1).padStart(2, '0'), pct, over, warn, ok, wip, shortVal, dept: row.dept };
+    })
+  }));
+}
+
+function renderMatrix() {
+  const mount = document.getElementById('matrixMount');
+  let html = `<div class="col-hdr-row"><div></div>`;
+  for (let i = 1; i <= 8; i++) {
+    html += `<div class="col-num">${String(i).padStart(2, '0')}</div>`;
+  }
+  html += `</div>`;
+
+  MATRIX_DATA.forEach((row, ri) => {
+    html += `<div class="dept-group">`;
+    html += `<div class="row-plate" style="border-left-color:${row.accent};"><b>${row.dept}</b><small>${row.sub}</small></div>`;
+    html += `<div class="dept-cards">`;
+    row.items.forEach((it, ci) => {
+      if (it.off) {
+        html += `<div class="led-card is-off"><div class="led-code">SLOT ${it.colNum}</div><div style="font-family:var(--mono);font-size:15px;font-weight:900;">—</div><div style="font-family:var(--mono);font-size:8.5px;font-weight:800;">STANDBY</div></div>`;
+        return;
+      }
+
+      const col = pctColor(it.pct);
+      const visibleBand = FILTER[col.band];
+      const matchesQ = !FILTER.query || `${it.code} ${it.full} ${it.dept}`.toLowerCase().includes(FILTER.query);
+      const dimmed = (!visibleBand || !matchesQ) ? 'opacity:0.16;filter:grayscale(0.95);' : '';
+      const isAlarm = it.pct < 80;
+      const isWarnCard = it.pct >= 80 && it.pct < 90;
+      const stateCls = isAlarm ? 'is-alarm' : (isWarnCard ? 'is-warn-card' : '');
+      const tipPos = ri === 0 ? 'tip-below' : '';
+
+      // Red (<80%): fast wide glow + wiggle | Yellow (80-89%): slower tighter amber glow
+      let wigStyle = '';
+      if (isAlarm) {
+        const sev = Math.max(0, Math.min(1, (80 - it.pct) / 60));
+        const dur = (2.3 - sev * 1.88).toFixed(2);
+        const deg = (0.7 + sev * 1.9).toFixed(2);
+        const px  = (0.5 + sev * 1.7).toFixed(2);
+        const glowDur = (1.45 - sev * 0.83).toFixed(2);
+        const glowBlur = Math.round(16 + sev * 10);
+        const glowSpread = Math.round(4 + sev * 4);
+        wigStyle = `--wig-dur:${dur}s;--wig-deg:${deg}deg;--wig-x:${px}px;--glow-dur:${glowDur}s;--glow-blur:${glowBlur}px;--glow-spread:${glowSpread}px;`;
+      } else if (isWarnCard) {
+        const wSev = Math.max(0, Math.min(1, (90 - it.pct) / 10));
+        const glowDur = (2.6 - wSev * 0.75).toFixed(2);
+        wigStyle = `--glow-dur:${glowDur}s;`;
+      }
+
+      const vars = `--c-matte:${col.matte};--c-border:${col.border};--c-paper-tint:${col.paperTint};--c-fg:${col.fg};${wigStyle}`;
+
+      html += `
+        <div class="led-card ${col.fgClass} ${stateCls} ${tipPos}" style="${vars}${dimmed}" onclick="openModal(${ri},${ci})">
+          <div class="card-top">
+            <span class="led-code"><span class="mob-col-tag">${it.colNum}</span>${it.isLive ? '● ' : ''}${it.code}</span>
+            <span class="led-pct-pill">${it.pct}%</span>
+          </div>
+
+          <div class="card-mid">
+            <div class="led-val">${it.shortVal}</div>
+          </div>
+
+          <div class="tri-tray" title="Red = Over SLA | Yellow = At Risk | Green = On-Time | Blue = On-Going">
+            <div class="tri-sq sq-over ${it.over === 0 ? 'is-zero' : ''}"><b>${it.over}</b></div>
+            <div class="tri-sq sq-warn ${it.warn > 0 ? 'has-active' : 'is-zero'}"><b>${it.warn}</b></div>
+            <div class="tri-sq sq-ok ${it.ok === 0 ? 'is-zero' : ''}"><b>${it.ok}</b></div>
+            <div class="tri-sq sq-wip ${it.wip === 0 ? 'is-zero' : ''}"><b>${it.wip}</b></div>
+          </div>
+
+          <div class="led-tip">
+            <b>${it.dept} · ${it.full}</b>${it.isLive ? ' <span style="color:#16a34a;">[LIVE JIRA]</span>' : ''}<br>
+            Target: <b>${it.target}</b> · On-time: <b>${it.pct}%</b><br>
+            Avg: <b>${it.shortVal}</b> · Over: <b style="color:#dc2626;">${it.over}</b> · Risk: <b style="color:#d97706;">${it.warn}</b> · OK: <b style="color:#16a34a;">${it.ok}</b> · WIP: <b style="color:#2563eb;">${it.wip}</b>
+          </div>
+        </div>
+      `;
+    });
+    html += `</div></div>`;
+  });
+
+  mount.innerHTML = html;
+  document.getElementById('seedInfo').textContent = LIVE_MODE
+    ? `LIVE JIRA (${RANGE.toUpperCase()}) IN COL 01 · DEMO SEED: ${SEED.join('-')}`
+    : `SEED: ${SEED.join('-')}`;
+}
+
+function openModal(ri, ci) {
+  const it = MATRIX_DATA[ri].items[ci];
+  if (!it || it.off) return;
+  const col = pctColor(it.pct);
+  const card = document.getElementById('modalCard');
+  card.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px;">
+      <div>
+        <div style="font-family:var(--mono);font-size:10.5px;color:#78716c;font-weight:700;">${it.dept} · COL ${it.colNum} · TARGET ${it.target}</div>
+        <h2 style="font-size:19px;font-weight:900;margin-top:3px;">${it.full}</h2>
+      </div>
+      <span style="font-family:var(--mono);font-size:17px;font-weight:900;padding:4px 11px;border-radius:6px;background:${col.matte};color:${col.fg};border:1px solid ${col.border};">${it.pct}%</span>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:16px;text-align:center;font-family:var(--mono);">
+      <div style="padding:10px 6px;border-radius:6px;background:#f2efe7;border:1px solid #d5d0c5;">
+        <small style="display:block;font-size:9px;color:#57534e;font-weight:800;">AVG</small>
+        <b style="font-size:16px;color:#1c1917;">${it.shortVal}</b>
+      </div>
+      <div style="padding:10px 6px;border-radius:6px;background:var(--sq-over-bg);border:1px solid var(--sq-over-bd);border-top:3px solid var(--sq-over-bar);color:var(--sq-over-fg);">
+        <small style="display:block;font-size:9px;font-weight:800;">OVER</small>
+        <b style="font-size:16px;">${it.over}</b>
+      </div>
+      <div style="padding:10px 6px;border-radius:6px;background:var(--sq-ok-bg);border:1px solid var(--sq-ok-bd);border-top:3px solid var(--sq-ok-bar);color:var(--sq-ok-fg);">
+        <small style="display:block;font-size:9px;font-weight:800;">ON-TIME</small>
+        <b style="font-size:16px;">${it.ok}</b>
+      </div>
+      <div style="padding:10px 6px;border-radius:6px;background:var(--sq-wip-bg);border:1px solid var(--sq-wip-bd);border-top:3px solid var(--sq-wip-bar);color:var(--sq-wip-fg);">
+        <small style="display:block;font-size:9px;font-weight:800;">WIP</small>
+        <b style="font-size:16px;">${it.wip}</b>
+      </div>
+    </div>
+
+    <p style="font-size:12.5px;color:#57534e;margin-bottom:16px;line-height:1.5;">
+      On the live board, clicking <b>${it.full}</b> opens your focused SOP Details view (clickable Main Task ↗, Sub-task ↗, and exact Jira QS Assessment Table).
+    </p>
+    <div style="display:flex;gap:8px;">
+      ${it.liveKey ? `<a href="/" style="flex:1;height:38px;border-radius:6px;background:#1c1917;color:#fff;font-weight:800;font-size:12.5px;text-decoration:none;display:flex;align-items:center;justify-content:center;">Open Live Board ↗</a>` : ''}
+      <button onclick="closeModal()" style="flex:1;height:38px;border:1px solid #b9b2a4;border-radius:6px;background:#f2efe7;color:#1c1917;font-weight:800;font-size:12.5px;cursor:pointer;">Close</button>
+    </div>
+  `;
+  document.getElementById('modalBg').classList.add('open');
+}
+function closeModal() { document.getElementById('modalBg').classList.remove('open'); }
+
+function toggleSurface() {
+  SOFT_MODE = !SOFT_MODE;
+  document.body.classList.toggle('mode-soft', SOFT_MODE);
+  const btn = document.getElementById('tintBtn');
+  btn.textContent = SOFT_MODE ? '📄 Soft Tint' : '📄 Full Matte';
+  btn.classList.toggle('is-active', SOFT_MODE);
+}
+
+let PHONE_PREVIEW = false;
+function togglePhonePreview() {
+  PHONE_PREVIEW = !PHONE_PREVIEW;
+  document.body.classList.toggle('phone-preview', PHONE_PREVIEW);
+  const btn = document.getElementById('phoneBtn');
+  btn.textContent = PHONE_PREVIEW ? '🖥 Desktop' : '📱 Phone';
+  btn.classList.toggle('is-active', PHONE_PREVIEW);
+}
+
+async function fetchLiveJira() {
+  try {
+    const res = await fetch(`/api/andon?range=${encodeURIComponent(RANGE)}`);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    LIVE_API_DATA = await res.json();
+    document.getElementById('liveLabel').textContent = `LIVE · ${RANGE.toUpperCase()}`;
+  } catch (err) {
+    LIVE_API_DATA = null;
+    document.getElementById('liveLabel').textContent = 'LIVE ERR';
+  }
+}
+
+async function toggleLiveJira() {
+  LIVE_MODE = !LIVE_MODE;
+  const btn = document.getElementById('liveBtn');
+  btn.classList.toggle('is-active', LIVE_MODE);
+  if (LIVE_MODE) {
+    document.getElementById('liveLabel').textContent = 'LOADING...';
+    await fetchLiveJira();
+  } else {
+    document.getElementById('liveLabel').textContent = 'DEMO 32';
+  }
+  buildMatrix();
+  renderMatrix();
+}
+
+async function onRangeChange(r) {
+  RANGE = r;
+  if (LIVE_MODE) {
+    await fetchLiveJira();
+    buildMatrix();
+    renderMatrix();
+  } else {
+    rerollSeed();
+  }
+}
+
+function rerollSeed() {
+  SEED = Array.from({ length: 6 }, () => 10 + Math.floor(Math.random() * 90));
+  buildMatrix();
+  renderMatrix();
+}
+
+buildMatrix();
+renderMatrix();
+</script>
+</body>
+</html>
