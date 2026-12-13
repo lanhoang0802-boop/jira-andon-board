@@ -298,10 +298,10 @@ body::after {
 
 .notice-bar {
   position: fixed;
-  top: 72px;
-  right: 20px;
+  bottom: 14px;
+  left: 18px;
   z-index: 80;
-  max-width: min(440px, calc(100vw - 32px));
+  max-width: min(440px, calc(100vw - 24px));
   background: #fcfbf8;
   border: 1.5px solid #93c5fd;
   color: #1e40af;
@@ -309,12 +309,12 @@ body::after {
   border-radius: 7px;
   font-size: 12px;
   font-weight: 800;
-  box-shadow: 0 4px 12px rgba(28, 25, 23, 0.12);
+  box-shadow: 0 4px 12px rgba(28, 25, 23, 0.14);
   pointer-events: none;
   animation: toastSlide 0.18s ease-out;
 }
 @keyframes toastSlide {
-  from { opacity: 0; transform: translateY(-6px); }
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
 .notice-bar.ok {
@@ -734,7 +734,7 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
     position: static;
     max-width: 1440px;
     margin: 2px auto 0;
-    padding: 0 12px 72px;
+    padding: 0 12px 14px;
   }
 }
 .quota-pill {
@@ -1907,17 +1907,6 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   cursor: pointer;
 }
 
-/* Mobile Bottom Nav (Flat Paper-Matte) */
-.mobile-nav {
-  display: none;
-  position: fixed;
-  bottom: 0; left: 0; right: 0;
-  z-index: 50;
-  background: var(--paper-card);
-  border-top: 1.5px solid var(--paper-border);
-  padding: 7px 6px calc(7px + env(safe-area-inset-bottom));
-  justify-content: space-around;
-}
 /* ==========================================================================
    PROGRESSIVE RESPONSIVE MOBILE LAYOUT (LANDSCAPE ANDON CARDS)
    - > 1080px  : 4-col full vertical cards (all details)
@@ -1927,8 +1916,14 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
    - <= 379px  : 1-col ultra-clean landscape cards (Name + Color + Yellow sq)
    ========================================================================== */
 @media (max-width: 767px) {
-  .mobile-nav { display: flex; }
   .hide-sm { display: none; }
+  .notice-bar {
+    bottom: 12px;
+    left: 12px;
+    right: 12px;
+    max-width: none;
+    text-align: center;
+  }
 
   /* Compact sticky header so cards appear cleanly above the fold */
   .topbar-inner { padding: 8px 12px; gap: 8px; }
@@ -2092,22 +2087,6 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   }
   .tri-sq.sq-warn b { font-size: 18px; }
 }
-.mnav-btn {
-  border: none;
-  background: none;
-  color: var(--muted);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  font-size: 11px;
-  font-weight: 800;
-  cursor: pointer;
-  padding: 3px 10px;
-}
-.mnav-btn.active { color: var(--text); }
-.mnav-ico { font-size: 17px; }
-
 /* TV Fullscreen Wallboard Mode */
 body.tv-mode .period-hint,
 body.tv-mode .action-btns { opacity: 0.75; }
