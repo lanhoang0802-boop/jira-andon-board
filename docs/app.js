@@ -22,6 +22,8 @@ const STATE = {
   activeBucket: 'all',   // all | over | within | ongoing
   expandedCases: new Set(), // Details rows are COLLAPSED by default for single-line high-density overview
   peekCardId: null,         // Card currently expanded via 3-second hold peek
+  focusCaseKey: null,       // Direct deep-link target (e.g. IPG-70100 or IN-523930)
+  pendingScrollKey: null,   // Scroll & highlight once loaded from deep link
   dossierCaseId: null,
   dossierTab: 'qs',      // qs | comments | history
   payload: null,
@@ -185,25 +187,26 @@ function clearClientPeriodCache() {
   } catch (_) {}
 }
 
-function fetchPeriodData(mode, start, end) {
+function fetchPeriodData(mode, start, end, bustCache = false) {
   const key = periodCacheKey(mode, start, end);
-  if (INFLIGHT_FETCHES.has(key)) return INFLIGHT_FETCHES.get(key);
+  if (!bustCache && INFLIGHT_FETCHES.has(key)) return INFLIGHT_FETCHES.get(key);
 
   const prom = (async () => {
     if (!IS_LOCAL_HOST && !GAS_URL && !API_BASE) {
       throw new Error('Google Apps Script Web App URL is not set yet in docs/config.js');
     }
     const qs = buildQueryParams(mode, start, end);
+    const bust = bustCache ? `&_t=${Date.now()}` : '';
     const url = GAS_URL
-      ? `${GAS_URL}?action=andon&${qs}`
-      : `${API_BASE}/api/andon?${qs}`;
+      ? `${GAS_URL}?action=andon&${qs}${bust}`
+      : `${API_BASE}/api/andon?${qs}${bust}`;
     const res = await fetch(url, GAS_URL ? {} : { cache: 'no-store' });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Failed to load Andon data');
     writeCachedPeriod(key, data);
     return data;
   })().finally(() => {
-    INFLIGHT_FETCHES.delete(key);
+    if (INFLIGHT_FETCHES.get(key) === prom) INFLIGHT_FETCHES.delete(key);
   });
 
   INFLIGHT_FETCHES.set(key, prom);
@@ -253,7 +256,7 @@ async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
     }, 220);
   }
   try {
-    const data = await fetchPeriodData(mode, start, end);
+    const data = await fetchPeriodData(mode, start, end, forceNetwork);
     if (seq !== _fetchSeq) return; // Ignore stale response if user already switched tabs
     STATE.payload = data;
     STATE.fetchedAtMs = Date.now();
@@ -261,6 +264,7 @@ async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
     if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
     hideNotice();
     renderAll();
+    if (STATE.pendingScrollKey) applyPendingDeepLinkScroll();
   } catch (err) {
     if (seq !== _fetchSeq) return;
     _consecutivePollErrs = Math.min(4, _consecutivePollErrs + 1);
@@ -349,7 +353,7 @@ function exportCsv() {
   a.remove();
 }
 
-function setPeriodMode(mode) {
+function setPeriodMode(mode, skipHash = false) {
   STATE.mode = mode;
   document.querySelectorAll('.p-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
   const cbar = document.getElementById('customBar');
@@ -360,9 +364,12 @@ function setPeriodMode(mode) {
       document.getElementById('customStart').value = today;
       document.getElementById('customEnd').value = today;
     }
+    updateTopbarHeightVar();
     return;
   }
   cbar.style.display = 'none';
+  updateTopbarHeightVar();
+  if (!skipHash) syncUrlHash();
   fetchAndon(true);
 }
 
@@ -373,6 +380,7 @@ function applyCustomRange() {
   STATE.mode = 'custom';
   STATE.customStart = s;
   STATE.customEnd = e;
+  syncUrlHash();
   fetchAndon(true);
 }
 
@@ -432,10 +440,155 @@ function updateRefreshCountdown() {
 // ---------------------------------------------------------------------------
 // Navigation: Overview <-> Details <-> Case Dossier
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Direct Deep-Link URL Hash Routing (#week/client_reply/all/IPG-70100)
+// ---------------------------------------------------------------------------
+function buildDeepLinkHash(opts = {}) {
+  const mode = opts.mode || STATE.mode || 'daily';
+  const periodPart = (mode === 'custom' && (opts.start || STATE.customStart))
+    ? `custom/${opts.start || STATE.customStart}/${opts.end || STATE.customEnd || vnTodayStr()}`
+    : mode;
+  const view = opts.view !== undefined ? opts.view : STATE.view;
+  if (view !== 'details') return `#${periodPart}`;
+  const metric = opts.metric || STATE.activeMetric || 'client_reply';
+  const bucket = opts.bucket || STATE.activeBucket || 'all';
+  const focusKey = opts.focusKey !== undefined ? opts.focusKey : STATE.focusCaseKey;
+  return focusKey
+    ? `#${periodPart}/${metric}/${bucket}/${encodeURIComponent(focusKey)}`
+    : `#${periodPart}/${metric}/${bucket}`;
+}
+
+function syncUrlHash(push = false) {
+  const nextHash = buildDeepLinkHash();
+  if (window.location.hash === nextHash) return;
+  try {
+    if (push) history.pushState(null, '', nextHash);
+    else history.replaceState(null, '', nextHash);
+  } catch (_) {
+    window.location.hash = nextHash;
+  }
+}
+
+function parseRouteHash(rawHash = window.location.hash) {
+  const clean = String(rawHash || '').replace(/^#\/?/, '').trim();
+  if (!clean) return null;
+  const parts = clean.split('/').map(s => decodeURIComponent(s));
+  let idx = 0;
+  let mode = 'daily';
+  let customStart = '';
+  let customEnd = '';
+  if (parts[0] === 'custom' && parts.length >= 3) {
+    mode = 'custom';
+    customStart = parts[1];
+    customEnd = parts[2];
+    idx = 3;
+  } else if (['daily', 'week', 'month'].includes(parts[0])) {
+    mode = parts[0];
+    idx = 1;
+  } else {
+    return null;
+  }
+  const metric = parts[idx] || null;
+  const bucket = parts[idx + 1] || 'all';
+  const focusKey = parts[idx + 2] || null;
+  return { mode, customStart, customEnd, metric, bucket, focusKey };
+}
+
+function applyRouteFromHash(isInitial = false) {
+  const r = parseRouteHash();
+  if (!r) return false;
+  STATE.mode = r.mode;
+  if (r.mode === 'custom') {
+    STATE.customStart = r.customStart;
+    STATE.customEnd = r.customEnd;
+    const cs = document.getElementById('customStart');
+    const ce = document.getElementById('customEnd');
+    if (cs) cs.value = r.customStart;
+    if (ce) ce.value = r.customEnd;
+    document.getElementById('customBar').style.display = 'block';
+  } else {
+    document.getElementById('customBar').style.display = 'none';
+  }
+  document.querySelectorAll('.p-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === r.mode));
+  updateTopbarHeightVar();
+
+  if (r.metric && ['client_reply', 'qs_assessment', 'fixing_speed'].includes(r.metric)) {
+    STATE.view = 'details';
+    STATE.activeMetric = r.metric;
+    STATE.activeBucket = r.bucket || 'all';
+    STATE.focusCaseKey = r.focusKey || null;
+    STATE.pendingScrollKey = r.focusKey || null;
+    document.getElementById('viewOverview').style.display = 'none';
+    document.getElementById('viewDetails').style.display = 'block';
+  } else {
+    STATE.view = 'overview';
+    STATE.focusCaseKey = null;
+    STATE.pendingScrollKey = null;
+    document.getElementById('viewOverview').style.display = 'block';
+    document.getElementById('viewDetails').style.display = 'none';
+  }
+  if (!isInitial) fetchAndon(true);
+  return true;
+}
+
+function applyPendingDeepLinkScroll() {
+  const key = STATE.pendingScrollKey;
+  if (!key || !STATE.payload) return;
+  const cases = STATE.payload.cases || [];
+  const kLow = key.toLowerCase();
+  const match = cases.find(c =>
+    String(c.case_id || '').toLowerCase() === kLow ||
+    String(c.subtask_id || '').toLowerCase() === kLow ||
+    String(c.task_id || '').toLowerCase() === kLow
+  );
+  STATE.pendingScrollKey = null;
+  if (!match) return;
+  // Ensure bucket includes the target case (fall back to 'all' or its exact bucket if needed)
+  const b = getMetricBucketForCase(match, STATE.activeMetric);
+  if (b && b !== 'none' && STATE.activeBucket !== 'all' && STATE.activeBucket !== b) {
+    STATE.activeBucket = b;
+  } else if (b === 'no_reply_closed') {
+    STATE.activeBucket = 'no_reply_closed';
+  }
+  STATE.expandedCases.add(match.case_id);
+  renderDetails();
+  requestAnimationFrame(() => {
+    const el = document.querySelector(`.case-dossier-card[data-cid="${CSS.escape(match.case_id)}"]`);
+    if (el) {
+      const topH = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h'), 10) || 68;
+      const y = el.getBoundingClientRect().top + window.scrollY - topH - 10;
+      window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+      el.classList.add('is-deep-target');
+      setTimeout(() => el.classList.remove('is-deep-target'), 2000);
+    }
+  });
+}
+
+function copyCaseLink(ev, caseId, displayKey) {
+  if (ev) ev.stopPropagation();
+  const hash = buildDeepLinkHash({ view: 'details', focusKey: displayKey || caseId });
+  const fullUrl = `${window.location.origin}${window.location.pathname}${hash}`;
+  STATE.focusCaseKey = displayKey || caseId;
+  syncUrlHash(false);
+  const done = () => {
+    showNotice(`🔗 Copied direct link: ${displayKey || caseId}`, 'ok');
+    setTimeout(() => hideNotice(), 2400);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(fullUrl).then(done).catch(() => {
+      window.prompt('Copy direct link:', fullUrl);
+    });
+  } else {
+    window.prompt('Copy direct link:', fullUrl);
+  }
+}
+
 function showOverview() {
   STATE.view = 'overview';
+  STATE.focusCaseKey = null;
   document.getElementById('viewOverview').style.display = 'block';
   document.getElementById('viewDetails').style.display = 'none';
+  syncUrlHash(true);
 }
 
 function openMetricDetails(metricId, bucket = 'all') {
@@ -443,9 +596,11 @@ function openMetricDetails(metricId, bucket = 'all') {
   STATE.view = 'details';
   STATE.activeMetric = metricId;
   STATE.activeBucket = bucket;
+  STATE.focusCaseKey = null;
   STATE.expandedCases.clear(); // Always open Details in clean Collapse All single-line overview
   document.getElementById('viewOverview').style.display = 'none';
   document.getElementById('viewDetails').style.display = 'block';
+  syncUrlHash(true);
   renderDetails();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -825,7 +980,7 @@ function renderDetails() {
   document.getElementById('bucketPills').innerHTML = pills.map(p => `
     <button class="b-pill ${p.cls} ${STATE.activeBucket === p.key ? 'active' : ''}"
             title="${esc(p.title)}"
-            onclick="STATE.activeBucket='${p.key}'; renderDetails();">
+            onclick="STATE.activeBucket='${p.key}'; STATE.focusCaseKey=null; syncUrlHash(); renderDetails();">
       ${esc(p.label)}
     </button>
   `).join('');
@@ -833,14 +988,168 @@ function renderDetails() {
   renderDetailsList();
 }
 
+const IMG_PREVIEW_CACHE = new Map(); // cacheKey -> { data_uri, content_url, thumb_url }
+const JIRA_BASE_URL = 'https://kolbiss.jira.com';
+let _imgHideTimer = null;
+
+function openImgPreview(pillEl, asModal = false) {
+  if (!pillEl) return;
+  if (_imgHideTimer) { clearTimeout(_imgHideTimer); _imgHideTimer = null; }
+  const pop = document.getElementById('imgPreviewPop');
+  const bg = document.getElementById('imgPreviewBackdrop');
+  if (!pop) return;
+
+  const issue = pillEl.dataset.issue || '';
+  const file = pillEl.dataset.file || 'image';
+  const attId = pillEl.dataset.attId || '';
+  const directContent = attId ? `${JIRA_BASE_URL}/rest/api/3/attachment/content/${attId}` : `${JIRA_BASE_URL}/browse/${issue}`;
+  const directThumb = attId ? `${JIRA_BASE_URL}/rest/api/3/attachment/thumbnail/${attId}` : '';
+
+  pop.className = 'img-preview-pop' + (asModal ? ' is-modal' : '');
+  pop.style.display = 'flex';
+  if (bg) bg.style.display = asModal ? 'block' : 'none';
+
+  if (!asModal) {
+    const r = pillEl.getBoundingClientRect();
+    const popW = Math.min(460, window.innerWidth - 24);
+    let left = r.left;
+    if (left + popW > window.innerWidth - 12) left = Math.max(12, window.innerWidth - popW - 12);
+    let top = r.bottom + 8;
+    if (top + 280 > window.innerHeight - 44 && r.top > 240) {
+      top = Math.max(12, r.top - 300);
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  const renderPopHtml = (imgSrc, openUrl, statusMsg) => {
+    const mediaHtml = imgSrc
+      ? `<img src="${esc(imgSrc)}" alt="${esc(file)}" referrerpolicy="no-referrer" onerror="window._onHotlinkImgErr && window._onHotlinkImgErr(this)">`
+      : `<div class="img-prev-status">${statusMsg || '↻ Loading Jira image preview...'}</div>`;
+    pop.innerHTML = `
+      <div class="img-prev-head">
+        <span class="img-prev-name" title="${esc(file)}">🖼 ${esc(file)}</span>
+        <div class="img-prev-actions">
+          <a class="img-prev-open" href="${esc(openUrl || directContent)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Jira ↗</a>
+          ${asModal ? `<button class="img-prev-close" type="button" onclick="closeImgPreview()">✕</button>` : ''}
+        </div>
+      </div>
+      <div class="img-prev-body">${mediaHtml}</div>
+    `;
+  };
+
+  const cacheKey = attId ? `id:${attId}` : `if:${issue}|${file.toLowerCase()}`;
+  const cached = IMG_PREVIEW_CACHE.get(cacheKey);
+  if (cached && cached.data_uri) {
+    renderPopHtml(cached.data_uri, cached.content_url || directContent);
+    return;
+  }
+
+  const loadViaGas = async () => {
+    if (!GAS_URL) {
+      renderPopHtml(null, directContent, `Direct preview requires Jira login.<br>Click <b>Jira ↗</b> above to view.`);
+      return;
+    }
+    try {
+      const q = new URLSearchParams({ action: 'img' });
+      if (attId) q.set('id', attId);
+      if (issue) q.set('issue', issue);
+      if (file) q.set('file', file);
+      const res = await fetch(`${GAS_URL}?${q.toString()}`);
+      const d = await res.json();
+      if (d && d.ok && d.data_uri) {
+        IMG_PREVIEW_CACHE.set(cacheKey, d);
+        if (pop.style.display !== 'none') renderPopHtml(d.data_uri, d.content_url || directContent);
+      } else {
+        const u = (d && d.content_url) || directContent;
+        if (pop.style.display !== 'none') {
+          renderPopHtml(null, u, `${d && d.too_large ? 'Image is large (>900KB).' : 'Preview unavailable.'}<br>Click <b>Jira ↗</b> above to open full resolution.`);
+        }
+      }
+    } catch (_) {
+      if (pop.style.display !== 'none') {
+        renderPopHtml(null, directContent, `Could not load preview.<br>Click <b>Jira ↗</b> above to open.`);
+      }
+    }
+  };
+
+  // Try direct Jira hotlink FIRST if we have the attachment id; seamlessly fall back to GAS RAM thumbnail if blocked by Jira login/cookies
+  if (directThumb) {
+    window._onHotlinkImgErr = (imgEl) => {
+      if (imgEl.dataset.fallbackTried) return;
+      imgEl.dataset.fallbackTried = '1';
+      renderPopHtml(null, directContent, '↻ Loading Jira preview...');
+      loadViaGas();
+    };
+    renderPopHtml(directThumb, directContent);
+  } else {
+    renderPopHtml(null, directContent, '↻ Loading Jira preview...');
+    loadViaGas();
+  }
+}
+
+function closeImgPreview() {
+  if (_imgHideTimer) { clearTimeout(_imgHideTimer); _imgHideTimer = null; }
+  const pop = document.getElementById('imgPreviewPop');
+  const bg = document.getElementById('imgPreviewBackdrop');
+  if (pop) pop.style.display = 'none';
+  if (bg) bg.style.display = 'none';
+}
+
+function bindImageAttachmentPreviewEvents() {
+  let activeHoldTimer = null;
+  document.addEventListener('pointerover', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    const pill = e.target.closest('.img-att-pill');
+    if (pill) {
+      openImgPreview(pill, false);
+    } else if (e.target.closest('#imgPreviewPop')) {
+      if (_imgHideTimer) { clearTimeout(_imgHideTimer); _imgHideTimer = null; }
+    }
+  });
+  document.addEventListener('pointerout', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    const pop = document.getElementById('imgPreviewPop');
+    if (!pop || pop.style.display === 'none' || pop.classList.contains('is-modal')) return;
+    const fromPill = e.target.closest('.img-att-pill');
+    const fromPop = e.target.closest('#imgPreviewPop');
+    if (fromPill || fromPop) {
+      const rel = e.relatedTarget;
+      if (rel && (rel.closest('.img-att-pill') || rel.closest('#imgPreviewPop'))) return;
+      _imgHideTimer = setTimeout(() => closeImgPreview(), 180);
+    }
+  });
+  document.addEventListener('pointerdown', (e) => {
+    const pill = e.target.closest('.img-att-pill');
+    if (!pill || e.pointerType === 'mouse') return;
+    if (activeHoldTimer) clearTimeout(activeHoldTimer);
+    activeHoldTimer = setTimeout(() => {
+      activeHoldTimer = null;
+      openImgPreview(pill, true);
+    }, 260);
+  });
+  document.addEventListener('pointerup', () => {
+    if (activeHoldTimer) { clearTimeout(activeHoldTimer); activeHoldTimer = null; }
+  });
+  document.addEventListener('pointercancel', () => {
+    if (activeHoldTimer) { clearTimeout(activeHoldTimer); activeHoldTimer = null; }
+  });
+  document.addEventListener('click', (e) => {
+    const pill = e.target.closest('.img-att-pill');
+    if (!pill) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openImgPreview(pill, true);
+  });
+}
+
 /**
  * Exact Jira Rich Comment Formatter (matches report_generator.py + Jira visual structure):
  *   - Converts Markdown tables (| ... |) into styled .comment-assessment-table HTML tables
  *   - Converts [Title](URL) & bare URLs into Dropbox / Jira / Web link pills
- *   - Preserves **bold**, <br> inside table cells, @mentions as purple chips, and [Attached Image: ...] badges
- *   - Works identically whether a QS comment HAS an Assessment Steps table OR is plain structured Jira text!
+ *   - Preserves **bold**, <br> inside table cells, @mentions as purple chips, and interactive [Attached Image: ...] hover/hold previews
  */
-function formatRichJiraBody(body) {
+function formatRichJiraBody(body, issueKey = '') {
   if (!body) return '';
   const holders = [];
   const hold = (htmlStr) => {
@@ -862,8 +1171,17 @@ function formatRichJiraBody(body) {
   // 1. Markdown links [Title](URL)
   let text = String(body).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => makeLinkPill(u.trim(), t.trim()));
 
-  // 2. [Attached Image: filename]
-  text = text.replace(/\[Attached Image:\s*([^\]]+)\]/g, (_, fn) => hold(`<span class="img-att-pill">📎 ${esc(fn.trim())}</span>`));
+  // 2. [Attached Image: filename|id] (or comma-separated list of images) -> interactive hover/hold preview chips
+  text = text.replace(/\[Attached Image:\s*([^\]]+)\]/g, (_, rawList) => {
+    const items = String(rawList).split(',').map(s => s.trim()).filter(Boolean);
+    const chips = items.map(item => {
+      const parts = item.split('|');
+      const fname = (parts[0] || 'image').trim();
+      const attId = (parts[1] || '').trim();
+      return `<span class="img-att-pill" data-issue="${esc(issueKey)}" data-file="${esc(fname)}" data-att-id="${esc(attId)}" title="Hover or hold/tap to preview ${esc(fname)}">🖼 ${esc(fname)}</span>`;
+    }).join(' ');
+    return hold(chips);
+  });
 
   // 3. Remaining bare URLs
   text = text.replace(/(https?:\/\/[^\s<>"')]+)/g, (u) => makeLinkPill(u.trim(), ''));
@@ -920,9 +1238,18 @@ function formatRichJiraBody(body) {
   return `<div class="jira-rich-body">${text}</div>`;
 }
 
-function toggleDetailRow(caseId) {
-  if (STATE.expandedCases.has(caseId)) STATE.expandedCases.delete(caseId);
-  else STATE.expandedCases.add(caseId);
+function toggleDetailRow(caseId, displayKey = '') {
+  if (STATE.expandedCases.has(caseId)) {
+    STATE.expandedCases.delete(caseId);
+    if (STATE.focusCaseKey === displayKey || STATE.focusCaseKey === caseId) {
+      STATE.focusCaseKey = null;
+      syncUrlHash(false);
+    }
+  } else {
+    STATE.expandedCases.add(caseId);
+    STATE.focusCaseKey = displayKey || caseId;
+    syncUrlHash(false);
+  }
   renderDetailsList();
 }
 
@@ -992,9 +1319,9 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
             <span class="author-name">👤 ${esc(cc.author)}${c.client_comments.length > 1 ? ` · #${idx + 1}` : ''}</span>
             <span class="author-time">🇳🇴 ${esc(cc.created_oslo)} · 🇻🇳 ${esc(cc.created_vn)}</span>
           </div>
-          ${formatRichJiraBody(cc.body)}
+          ${formatRichJiraBody(cc.body, c.task_id)}
         </div>`).join('')
-    : `<div class="client-msg-card">${formatRichJiraBody(c.client_comment_snippet || '—')}</div>`;
+    : `<div class="client-msg-card">${formatRichJiraBody(c.client_comment_snippet || '—', c.task_id)}</div>`;
 
   const replyHtml = c.c_reply_done
     ? `<div class="apc-reply-card" style="margin-top:0;">
@@ -1002,7 +1329,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
            <span class="author-name" style="color:var(--green);">✉️ ${esc(c.c_reply_author)}</span>
            <span class="author-time">🇳🇴 ${esc(c.c_reply_oslo)} · 🇻🇳 ${esc(c.c_reply_vn)}</span>
          </div>
-         ${formatRichJiraBody(c.c_reply_body)}
+         ${formatRichJiraBody(c.c_reply_body, c.task_id)}
        </div>`
     : isNoReplyClosed
       ? `<div class="apc-reply-card" style="margin-top:0;background:#f5f3ec;border-color:#d5d0c5;border-left-color:#78716c;">
@@ -1025,8 +1352,8 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
     : `<span class="lag-pill ${rLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="reply">${fmtSec(lv.replySec)}</b>${isLive ? ' ⏱' : ''}</span>`;
 
   return `
-    <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}">
-      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}')">
+    <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}" data-cid="${esc(c.case_id)}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}', '${esc(c.task_id)}')">
         <div class="cdc-head-left">
           <span class="cdc-idx-badge">#${idx}</span>
           <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task ${esc(c.task_id)} in Jira">📋 ${esc(c.task_id)} ↗</a>
@@ -1036,8 +1363,9 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
         </div>
         <div class="cdc-head-right">
           ${rightPillHtml}
+          <button class="row-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(c.task_id)}')" title="Copy direct link to ${esc(c.task_id)}">🔗</button>
           <button class="row-btn" onclick="event.stopPropagation(); openDossier('${esc(c.case_id)}')" title="View all comments">💬 ${(c.all_comments || []).length}</button>
-          <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}')">${isCollapsed ? '▼' : '▲'}</button>
+          <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}', '${esc(c.task_id)}')">${isCollapsed ? '▼' : '▲'}</button>
         </div>
       </div>
 
@@ -1082,6 +1410,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
     ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
     : `<span class="lag-pill lag-gray">Main Task</span>`;
 
+  const qsFocusKey = c.subtask_id && c.subtask_id !== '—' ? c.subtask_id : c.task_id;
   const clientHtml = (c.client_comments || []).length
     ? c.client_comments.map((cc, idx) => `
         <div class="client-msg-card">
@@ -1089,9 +1418,9 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
             <span class="author-name">👤 ${esc(cc.author)}${c.client_comments.length > 1 ? ` · #${idx + 1}` : ''}</span>
             <span class="author-time">🇳🇴 ${esc(cc.created_oslo)} · 🇻🇳 ${esc(cc.created_vn)}</span>
           </div>
-          ${formatRichJiraBody(cc.body)}
+          ${formatRichJiraBody(cc.body, c.task_id)}
         </div>`).join('')
-    : `<div class="client-msg-card">${formatRichJiraBody(c.client_comment_snippet || '—')}</div>`;
+    : `<div class="client-msg-card">${formatRichJiraBody(c.client_comment_snippet || '—', c.task_id)}</div>`;
 
   const qt = c.qs_table;
   const qsBodyHtml = c.qs_raw_body
@@ -1099,14 +1428,14 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
          <span class="author-name">🛡️ ${esc(c.qs_author || 'QS Operator')}</span>
          <span class="author-time">🇳🇴 ${esc(c.qs_oslo)} · 🇻🇳 ${esc(c.qs_vn)}</span>
        </div>
-       ${formatRichJiraBody(c.qs_raw_body)}`
+       ${formatRichJiraBody(c.qs_raw_body, qsFocusKey)}`
     : `<div class="qs-pending-banner">
          ⏳ Waiting for QS Assessment in ${esc(c.subtask_id !== '—' ? c.subtask_id : c.task_id)} — Live: <span class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</span> (SOP Target &lt; 10m)
        </div>`;
 
   return `
-    <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}">
-      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}')">
+    <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}" data-cid="${esc(c.case_id)}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}', '${esc(qsFocusKey)}')">
         <div class="cdc-head-left">
           <span class="cdc-idx-badge">#${idx}</span>
           <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
@@ -1117,7 +1446,8 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
         </div>
         <div class="cdc-head-right">
           <span class="lag-pill ${qLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</b>${isLive ? ' ⏱' : ''}</span>
-          <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}')">${isCollapsed ? '▼' : '▲'}</button>
+          <button class="row-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(qsFocusKey)}')" title="Copy direct link to ${esc(qsFocusKey)}">🔗</button>
+          <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}', '${esc(qsFocusKey)}')">${isCollapsed ? '▼' : '▲'}</button>
         </div>
       </div>
 
@@ -1168,6 +1498,7 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
     : `<span class="lag-pill lag-gray">${esc(c.subtask_id)}</span>`;
 
   const qt = c.qs_table;
+  const fixFocusKey = c.subtask_id && c.subtask_id !== '—' ? c.subtask_id : c.task_id;
   const qsRefHtml = c.qs_raw_body
     ? `<div class="cdc-pane" style="margin-top:12px;">
          <div class="cdc-pane-bar qs-bar">
@@ -1178,13 +1509,13 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
            </div>
            <span class="author-time">${esc(c.qs_author || '')} · 🇳🇴 ${esc(c.qs_oslo || '—')}</span>
          </div>
-         <div class="cdc-pane-content">${formatRichJiraBody(c.qs_raw_body)}</div>
+         <div class="cdc-pane-content">${formatRichJiraBody(c.qs_raw_body, fixFocusKey)}</div>
        </div>`
     : '';
 
   return `
-    <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}">
-      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}')">
+    <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}" data-cid="${esc(c.case_id)}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}', '${esc(fixFocusKey)}')">
         <div class="cdc-head-left">
           <span class="cdc-idx-badge">#${idx}</span>
           ${subLink}
@@ -1196,7 +1527,8 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
         </div>
         <div class="cdc-head-right">
           <span class="lag-pill ${fLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix">${lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : (isLive ? fmtSec(lv.fixSec) : '—')}</b>${isLive ? ' ⏱' : ''}</span>
-          <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}')">${isCollapsed ? '▼' : '▲'}</button>
+          <button class="row-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(fixFocusKey)}')" title="Copy direct link to ${esc(fixFocusKey)}">🔗</button>
+          <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}', '${esc(fixFocusKey)}')">${isCollapsed ? '▼' : '▲'}</button>
         </div>
       </div>
 
@@ -1426,6 +1758,13 @@ let _consecutivePollErrs = 0;
 let _pollTimer = null;
 let _nextPollAtMs = 0;
 
+function updateTopbarHeightVar() {
+  const tb = document.querySelector('.topbar');
+  if (tb) {
+    document.documentElement.style.setProperty('--topbar-h', `${Math.ceil(tb.getBoundingClientRect().height)}px`);
+  }
+}
+
 function scheduleNextPoll() {
   if (_pollTimer) clearTimeout(_pollTimer);
   const baseMs = GAS_URL ? 30000 : 20000;
@@ -1437,6 +1776,11 @@ function scheduleNextPoll() {
   _pollTimer = setTimeout(async () => {
     if (!document.hidden) {
       await fetchAndon(false, true);
+      if (STATE.payload && !_consecutivePollErrs) {
+        const age = STATE.payload.sync?.sync_age_sec;
+        showNotice(`✓ Refreshed${age != null ? ` · Jira ${age}s ago` : ''}`, 'ok');
+        setTimeout(() => hideNotice(), 1800);
+      }
     }
     scheduleNextPoll();
   }, delayMs);
@@ -1448,5 +1792,17 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+window.addEventListener('hashchange', () => applyRouteFromHash(false));
+window.addEventListener('resize', updateTopbarHeightVar);
+if (typeof ResizeObserver !== 'undefined') {
+  const tbEl = document.querySelector('.topbar');
+  if (tbEl) new ResizeObserver(updateTopbarHeightVar).observe(tbEl);
+}
+
+updateTopbarHeightVar();
+bindImageAttachmentPreviewEvents();
 updateClocks();
+if (!applyRouteFromHash(true)) {
+  syncUrlHash(false);
+}
 fetchAndon(true).finally(() => scheduleNextPoll());
