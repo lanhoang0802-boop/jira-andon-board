@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="only light">
   <link rel="icon" href="data:,">
   <title>Operations Andon Board — Bright Caro Paper-Matte</title>
-  <link rel="stylesheet" href="styles.css?v=20261213-cloud9">
+  <link rel="stylesheet" href="styles.css?v=20261213-cloud10">
 </head>
 <body>
   <!-- Sticky Top Command Bar (Flat Paper-Matte) -->
@@ -28,8 +28,8 @@
         <!-- Timeframe Switcher (Default: Daily VN Time) -->
         <div class="period-seg" role="tablist" aria-label="Timeframe">
           <button class="p-btn active" data-mode="daily" onclick="setPeriodMode('daily')">Daily</button>
-          <button class="p-btn" data-mode="week" onclick="setPeriodMode('week')">Week</button>
-          <button class="p-btn" data-mode="month" onclick="setPeriodMode('month')">Month</button>
+          <button class="p-btn" data-mode="week" onmouseenter="prefetchPeriod('week')" onclick="setPeriodMode('week')">Week</button>
+          <button class="p-btn" data-mode="month" onmouseenter="prefetchPeriod('month')" onclick="setPeriodMode('month')">Month</button>
           <button class="p-btn" data-mode="custom" onclick="setPeriodMode('custom')">Custom</button>
         </div>
 
@@ -130,23 +130,7 @@
     <span class="quota-pill" id="quotaPill" style="display:none;" title="Daily Google Apps Script trigger quota usage (logged in Andon_Quota_Log tab)">⏱ Quota: —</span>
   </footer>
 
-  <!-- MOBILE BOTTOM NAVIGATION -->
-  <nav class="mobile-nav" aria-label="Mobile Navigation">
-    <button class="mnav-btn active" id="mnavOverview" onclick="showOverview()">
-      <span class="mnav-ico">📊</span><span>Overview</span>
-    </button>
-    <button class="mnav-btn" id="mnavOngoing" onclick="openMetricDetails('client_reply', 'warning')">
-      <span class="mnav-ico">⚠️</span><span id="mnavOngoingLbl">At Risk</span>
-    </button>
-    <button class="mnav-btn" id="mnavBreach" onclick="openMetricDetails('client_reply', 'over')">
-      <span class="mnav-ico">🔴</span><span id="mnavBreachLbl">Over SLA</span>
-    </button>
-    <button class="mnav-btn" onclick="triggerFetchMerge()">
-      <span class="mnav-ico">↻</span><span>Merge</span>
-    </button>
-  </nav>
-
-  <script src="config.js?v=20261213-cloud9"></script>
-  <script src="app.js?v=20261213-cloud9"></script>
+  <script src="config.js?v=20261213-cloud10"></script>
+  <script src="app.js?v=20261213-cloud10"></script>
 </body>
 </html>
