@@ -24,13 +24,19 @@ var DEFAULT_SPREADSHEET_ID = '1YMMCCF4CUniIRaE_1fO5x8zHI3heoX6EbMF6WYRpLOM';
 var SHEET_ISSUES = 'Andon_Issues';
 var SHEET_RECENT = 'Andon_Recent'; // Hot 3-day window for instant Daily loads (no 1800-row scan!)
 var SHEET_META = 'Andon_Meta';
-var SHEET_QUOTA_LOG = 'Andon_Quota_Log'; // Daily trigger runtime usage log (tracks 90 min/day consumer cap)
+var SHEET_QUOTA_LOG = 'Andon_Quota_Log'; // Daily quota & traffic telemetry (1 row/day)
+var SHEET_EVENT_LOG = 'Andon_Event_Log'; // Detailed event log: Fetch&Merge, slow runs, lock collisions, errors
 var RECENT_WINDOW_DAYS = 4;              // 3+ full days buffer across VN/Oslo timezones
 var DELTA_LOOKBACK_MIN = 6;              // 6-minute Jira lookback on 2.5-minute staggered sync
 var QUOTA_DAILY_LIMIT_SEC = 5400;        // 90 minutes/day Google Apps Script consumer trigger cap
+var RUN_URLFETCH_COUNT = 0;              // Per-execution counter of UrlFetchApp calls to Jira
 var QUOTA_LOG_HEADERS = [
-  'date_vn', 'trigger_runs', 'used_sec', 'used_min', 'remaining_min',
-  'pct_used', 'main_updated', 'sub_updated', 'last_run_sec', 'last_run_vn'
+  'date_vn', 'trigger_runs', 'used_sec', 'used_min', 'remaining_min', 'pct_used',
+  'max_run_sec', 'urlfetch_calls', 'web_hits', 'ram_cache_hits', 'sheet_reads',
+  'merge_clicks', 'lock_busy', 'errors_count', 'last_run_sec', 'last_run_vn'
+];
+var EVENT_LOG_HEADERS = [
+  'time_vn', 'event_type', 'duration_sec', 'urlfetch_calls', 'details', 'error'
 ];
 
 var FIELD_CLIENT_TAG = 'customfield_10602';
@@ -80,6 +86,7 @@ function doGet(e) {
     }
 
     if (action === 'merge' || action === 'sync') {
+      bumpRamStat_('merge_clicks', 1);
       var modeM = (params.mode || 'daily').toLowerCase();
       var cdKey = 'merge_cd_' + modeM + '_' + (params.start || '') + '_' + (params.end || '');
       var cacheM = CacheService.getScriptCache();
@@ -104,8 +111,15 @@ function doGet(e) {
         var r = resolvePeriodDates_(modeM, params.start, params.end);
         var outM = fetchAndMergeRange_(r.start, r.end, params.force === '1');
         cacheM.put(cdKey, '1', 20);
+        appendEventLog_('FETCH_MERGE', outM.elapsed_sec, RUN_URLFETCH_COUNT, modeM + ' [' + r.start + '..' + r.end + '] ' + outM.message, '');
+        bumpRamStat_('urlfetch_calls', RUN_URLFETCH_COUNT);
+        RUN_URLFETCH_COUNT = 0;
         return outM;
       });
+      if (resM && resM.locked) {
+        bumpRamStat_('lock_busy', 1);
+        appendEventLog_('LOCK_BUSY', 0, 0, 'merge ' + modeM, resM.error || 'locked');
+      }
       return jsonOut_({ ok: true, sync_result: resM });
     }
 
@@ -120,11 +134,16 @@ function doGet(e) {
     var mode = (params.mode || 'daily').toLowerCase();
     var autoFetch = params.auto !== '0';
     var payload = getCachedAndonPayload_(mode, params.start, params.end, autoFetch);
+    bumpRamStat_('web_hits', 1);
+    bumpRamStat_(payload.from_ram_cache ? 'ram_cache_hits' : 'sheet_reads', 1);
     return jsonOut_(payload);
   } catch (err) {
+    var errMsg = String(err && err.message ? err.message : err);
+    bumpRamStat_('errors_count', 1);
+    appendEventLog_('ERROR', 0, RUN_URLFETCH_COUNT, 'doGet:' + action, errMsg);
     return jsonOut_({
       ok: false,
-      error: String(err && err.message ? err.message : err)
+      error: errMsg
     });
   }
 }
@@ -197,24 +216,44 @@ function scheduledDeltaSyncB() {
 
 function runScheduledDeltaCore_(slotTag) {
   var tRunStart = Date.now();
-  var res = withSyncLock_(function() {
-    var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
-    var meta = readMetaMap_();
-    var lastDay = meta.last_daily_seed_vn || '';
-    if (lastDay !== todayVn) {
-      rebuildRecentSheetFromArchive_();
-      fetchAndMergeRange_(todayVn, todayVn, false);
-      writeMeta_('last_daily_seed_vn', todayVn);
+  RUN_URLFETCH_COUNT = 0;
+  var res = null;
+  var runErr = '';
+  try {
+    res = withSyncLock_(function() {
+      var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+      var meta = readMetaMap_();
+      var lastDay = meta.last_daily_seed_vn || '';
+      if (lastDay !== todayVn) {
+        var rb = rebuildRecentSheetFromArchive_();
+        var fm = fetchAndMergeRange_(todayVn, todayVn, false);
+        writeMeta_('last_daily_seed_vn', todayVn);
+        appendEventLog_('DAILY_SEED', fm.elapsed_sec, RUN_URLFETCH_COUNT, 'Pruned recent=' + rb.kept + ' · ' + fm.message, '');
+      }
+      return syncRecentDelta_(DELTA_LOOKBACK_MIN);
+    });
+    if (res && res.locked) {
+      bumpRamStat_('lock_busy', 1);
+      appendEventLog_('LOCK_BUSY', 0, 0, 'trigger:' + slotTag, res.error || 'locked');
     }
-    return syncRecentDelta_(DELTA_LOOKBACK_MIN);
-  });
-  // Record conservative execution duration (+0.4s GAS container overhead) in Andon_Quota_Log
+  } catch (err) {
+    runErr = String(err && err.message ? err.message : err);
+    bumpRamStat_('errors_count', 1);
+    writeMeta_('last_error', runErr);
+    putLiveMetaRam_({ last_error: runErr });
+    appendEventLog_('ERROR', Math.round((Date.now() - tRunStart) / 100) / 10, RUN_URLFETCH_COUNT, 'trigger:' + slotTag, runErr);
+  }
+  // Record conservative execution duration (+0.4s GAS container overhead) + flush all RAM stats to Andon_Quota_Log
   var elapsedSec = Math.round(((Date.now() - tRunStart) / 1000 + 0.4) * 10) / 10;
+  if (elapsedSec > 10 && !runErr) {
+    appendEventLog_('SLOW_TRIGGER', elapsedSec, RUN_URLFETCH_COUNT, 'slot=' + slotTag + ' main=' + ((res && res.fetched_main) || 0) + ' sub=' + ((res && res.fetched_sub) || 0), '');
+  }
   recordTriggerQuotaUsage_(
     elapsedSec,
-    (res && res.fetched_main) ? res.fetched_main : 0,
-    (res && res.fetched_sub) ? res.fetched_sub : 0
+    RUN_URLFETCH_COUNT,
+    runErr ? 1 : 0
   );
+  RUN_URLFETCH_COUNT = 0;
   return res;
 }
 
@@ -297,20 +336,74 @@ function ensureSheets_() {
   } else if (shQuota.getLastRow() === 0) {
     shQuota.appendRow(QUOTA_LOG_HEADERS);
     shQuota.setFrozenRows(1);
+  } else if (shQuota.getLastColumn() < QUOTA_LOG_HEADERS.length) {
+    shQuota.getRange(1, 1, 1, QUOTA_LOG_HEADERS.length).setValues([QUOTA_LOG_HEADERS]);
   }
-  return { shIssues: shIssues, shRecent: shRecent, shMeta: shMeta, shQuota: shQuota };
+  var shEvents = ss.getSheetByName(SHEET_EVENT_LOG);
+  if (!shEvents) {
+    shEvents = ss.insertSheet(SHEET_EVENT_LOG);
+    shEvents.appendRow(EVENT_LOG_HEADERS);
+    shEvents.setFrozenRows(1);
+  } else if (shEvents.getLastRow() === 0) {
+    shEvents.appendRow(EVENT_LOG_HEADERS);
+    shEvents.setFrozenRows(1);
+  }
+  return { shIssues: shIssues, shRecent: shRecent, shMeta: shMeta, shQuota: shQuota, shEvents: shEvents };
 }
 
-function recordTriggerQuotaUsage_(runSec, mainCnt, subCnt) {
+function bumpRamStat_(field, delta) {
+  try {
+    var c = CacheService.getScriptCache();
+    var k = 'stat_' + field;
+    var cur = parseInt(c.get(k) || '0', 10) || 0;
+    c.put(k, String(cur + (delta || 1)), 21600);
+  } catch (e) {}
+}
+
+function drainRamStats_() {
+  var fields = ['urlfetch_calls', 'web_hits', 'ram_cache_hits', 'sheet_reads', 'merge_clicks', 'lock_busy', 'errors_count'];
+  var out = {};
+  try {
+    var c = CacheService.getScriptCache();
+    var keys = fields.map(function(f) { return 'stat_' + f; });
+    var vals = c.getAll(keys);
+    var zeroMap = {};
+    for (var i = 0; i < fields.length; i++) {
+      out[fields[i]] = parseInt(vals[keys[i]] || '0', 10) || 0;
+      zeroMap[keys[i]] = '0';
+    }
+    c.putAll(zeroMap, 21600);
+  } catch (e) {
+    for (var j = 0; j < fields.length; j++) out[fields[j]] = 0;
+  }
+  return out;
+}
+
+function appendEventLog_(eventType, durSec, urlFetchCnt, details, errStr) {
+  try {
+    var sh = ensureSheets_().shEvents;
+    var nowVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss');
+    sh.appendRow([nowVn, String(eventType || ''), Number(durSec || 0), Number(urlFetchCnt || 0), String(details || '').slice(0, 300), String(errStr || '').slice(0, 300)]);
+    // Keep Andon_Event_Log tidy (cap at latest 400 rows)
+    var lr = sh.getLastRow();
+    if (lr > 450) {
+      sh.deleteRows(2, lr - 401);
+    }
+  } catch (e) {}
+}
+
+function recordTriggerQuotaUsage_(runSec, urlFetchRun, errRun) {
   try {
     var sheets = ensureSheets_();
     var sh = sheets.shQuota;
     var now = new Date();
     var todayVn = fmtDateTz_(now, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
     var nowVn = fmtDateTz_(now, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss');
+    var ram = drainRamStats_();
     var lastRow = sh.getLastRow();
     var targetRow = -1;
-    var runs = 0, usedSec = 0, mTot = 0, sTot = 0;
+    var runs = 0, usedSec = 0, maxSec = 0;
+    var ufTot = 0, webTot = 0, ramTot = 0, sheetTot = 0, mergeTot = 0, lockTot = 0, errTot = 0;
 
     if (lastRow >= 2) {
       var vals = sh.getRange(2, 1, lastRow - 1, QUOTA_LOG_HEADERS.length).getValues();
@@ -321,10 +414,16 @@ function recordTriggerQuotaUsage_(runSec, mainCnt, subCnt) {
           : String(cv || '').trim().slice(0, 10);
         if (cellDay === todayVn) {
           targetRow = i + 2;
-          runs = Number(vals[i][1] || 0);
-          usedSec = Number(vals[i][2] || 0);
-          mTot = Number(vals[i][6] || 0);
-          sTot = Number(vals[i][7] || 0);
+          runs     = Number(vals[i][1]  || 0);
+          usedSec  = Number(vals[i][2]  || 0);
+          maxSec   = Number(vals[i][6]  || 0);
+          ufTot    = Number(vals[i][7]  || 0);
+          webTot   = Number(vals[i][8]  || 0);
+          ramTot   = Number(vals[i][9]  || 0);
+          sheetTot = Number(vals[i][10] || 0);
+          mergeTot = Number(vals[i][11] || 0);
+          lockTot  = Number(vals[i][12] || 0);
+          errTot   = Number(vals[i][13] || 0);
           break;
         }
       }
@@ -332,20 +431,30 @@ function recordTriggerQuotaUsage_(runSec, mainCnt, subCnt) {
 
     runs += 1;
     usedSec = Math.round((usedSec + Number(runSec || 0)) * 10) / 10;
-    mTot += Number(mainCnt || 0);
-    sTot += Number(subCnt || 0);
+    maxSec  = Math.max(maxSec, Number(runSec || 0));
+    ufTot    += Number(urlFetchRun || 0) + ram.urlfetch_calls;
+    webTot   += ram.web_hits;
+    ramTot   += ram.ram_cache_hits;
+    sheetTot += ram.sheet_reads;
+    mergeTot += ram.merge_clicks;
+    lockTot  += ram.lock_busy;
+    errTot   += Number(errRun || 0) + ram.errors_count;
+
     var usedMin = Math.round((usedSec / 60) * 10) / 10;
-    var remMin = Math.max(0, Math.round(((QUOTA_DAILY_LIMIT_SEC - usedSec) / 60) * 10) / 10);
+    var remMin  = Math.max(0, Math.round(((QUOTA_DAILY_LIMIT_SEC - usedSec) / 60) * 10) / 10);
     var pctUsed = Math.min(100, Math.round((usedSec / QUOTA_DAILY_LIMIT_SEC) * 1000) / 10);
 
-    var rowVals = ["'" + todayVn, runs, usedSec, usedMin, remMin, pctUsed, mTot, sTot, runSec, nowVn];
+    var rowVals = [
+      "'" + todayVn, runs, usedSec, usedMin, remMin, pctUsed,
+      maxSec, ufTot, webTot, ramTot, sheetTot, mergeTot, lockTot, errTot, runSec, nowVn
+    ];
     if (targetRow > 0) {
       sh.getRange(targetRow, 1, 1, QUOTA_LOG_HEADERS.length).setValues([rowVals]);
     } else {
       sh.appendRow(rowVals);
     }
 
-    // Also cache today's quota snapshot in Andon_Meta + RAM so ?action=andon reads it in 0 extra Sheet calls!
+    var cacheRate = webTot > 0 ? Math.round((ramTot / webTot) * 100) : 100;
     var snapObj = {
       date_vn: todayVn,
       runs_today: runs,
@@ -355,6 +464,14 @@ function recordTriggerQuotaUsage_(runSec, mainCnt, subCnt) {
       remaining_sec: Math.max(0, Math.round(QUOTA_DAILY_LIMIT_SEC - usedSec)),
       remaining_min: remMin,
       pct_used: pctUsed,
+      max_run_sec: maxSec,
+      urlfetch_calls: ufTot,
+      urlfetch_limit: 20000,
+      web_hits: webTot,
+      ram_cache_rate: cacheRate,
+      merge_clicks: mergeTot,
+      lock_busy: lockTot,
+      errors_count: errTot,
       last_run_sec: runSec,
       last_run_vn: nowVn,
       schedule_label: 'Every 2.5m · 6m lookback'
@@ -773,6 +890,7 @@ function jiraRequest_(method, path, payload) {
     muteHttpExceptions: true
   };
   if (payload) opts.payload = JSON.stringify(payload);
+  RUN_URLFETCH_COUNT += 1;
   var resp = UrlFetchApp.fetch(cfg.baseUrl + path, opts);
   var code = resp.getResponseCode();
   var text = resp.getContentText();
