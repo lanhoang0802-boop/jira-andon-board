@@ -372,6 +372,22 @@ function renderHeader() {
   document.getElementById('periodSummary').textContent =
     `${totalCases} tracked case${totalCases === 1 ? '' : 's'} · Click any card or counter for details`;
 
+  // Update Google Sheet / Apps Script daily trigger quota pill at bottom footer (cloud mode)
+  const qEl = document.getElementById('quotaPill');
+  if (qEl) {
+    const q = p.quota;
+    if (q && q.limit_min) {
+      const pct = Number(q.pct_used || 0);
+      const cls = pct >= 85 ? 'quota-pill q-red' : (pct >= 60 ? 'quota-pill q-warn' : 'quota-pill');
+      qEl.className = cls;
+      qEl.style.display = 'inline-flex';
+      qEl.textContent = `⏱ Sheet Quota: ${q.remaining_min}m / ${q.limit_min}m left (${pct}% · ${q.runs_today} runs)`;
+      qEl.title = `${q.schedule_label || 'Auto-sync'} · Used ${q.used_min}m (${q.used_sec}s) today (${q.date_vn}) · Last run: ${q.last_run_sec != null ? q.last_run_sec + 's' : '—'} at ${q.last_run_vn || '—'} VN · Full daily history in Andon_Quota_Log tab`;
+    } else {
+      qEl.style.display = 'none';
+    }
+  }
+
   // Update mobile nav counts
   const card1 = (p.cards || [])[0];
   if (card1) {
