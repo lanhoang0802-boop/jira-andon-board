@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="only light">
   <link rel="icon" href="data:,">
   <title>Operations Andon Board — Bright Caro Paper-Matte</title>
-  <link rel="stylesheet" href="styles.css?v=20261213-cloud3">
+  <link rel="stylesheet" href="styles.css?v=20261213-cloud4">
 </head>
 <body>
   <!-- Sticky Top Command Bar (Flat Paper-Matte) -->
@@ -84,20 +84,6 @@
         <div class="cards-grid" id="cardsGrid">
           <!-- Populated dynamically by app.js -->
         </div>
-
-        <footer class="board-ftr">
-          <div class="sq-legend">
-            <span><b>BOTTOM 4 SQUARES:</b></span>
-            <span class="sq-key"><span class="sq-swatch sw-over"></span>Red = Over SLA</span>
-            <span class="sq-key"><span class="sq-swatch sw-warn"></span>Yellow = At Risk (Act Now)</span>
-            <span class="sq-key"><span class="sq-swatch sw-ok"></span>Green = On-Time</span>
-            <span class="sq-key"><span class="sq-swatch sw-wip"></span>Blue = On-Going</span>
-          </div>
-          <div class="ftr-right">
-            <span class="quota-pill" id="quotaPill" style="display:none;" title="Daily Google Apps Script trigger quota usage (logged in Andon_Quota_Log tab)">⏱ Quota: —</span>
-            <a class="theme-ref-link" href="bright_caro_paper.html" target="_blank" rel="noopener" title="Open saved 32-slot Bright Caro Paper-Matte theme sample">📄 32-Slot Theme Sample ↗</a>
-          </div>
-        </footer>
       </div>
     </section>
 
@@ -139,6 +125,11 @@
     <div class="sheet" id="sheetContent" role="dialog" aria-modal="true"></div>
   </div>
 
+  <!-- SEPARATE PAGE FOOTER (BOTTOM-RIGHT SHEET QUOTA) -->
+  <footer class="page-quota-footer" id="pageQuotaFooter">
+    <span class="quota-pill" id="quotaPill" style="display:none;" title="Daily Google Apps Script trigger quota usage (logged in Andon_Quota_Log tab)">⏱ Quota: —</span>
+  </footer>
+
   <!-- MOBILE BOTTOM NAVIGATION -->
   <nav class="mobile-nav" aria-label="Mobile Navigation">
     <button class="mnav-btn active" id="mnavOverview" onclick="showOverview()">
@@ -155,7 +146,7 @@
     </button>
   </nav>
 
-  <script src="config.js?v=20261213-cloud3"></script>
-  <script src="app.js?v=20261213-cloud3"></script>
+  <script src="config.js?v=20261213-cloud4"></script>
+  <script src="app.js?v=20261213-cloud4"></script>
 </body>
 </html>
