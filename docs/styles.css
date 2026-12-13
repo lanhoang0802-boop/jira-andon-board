@@ -745,6 +745,35 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
 .sw-ok   { background: var(--sq-ok-bg);   border-color: var(--sq-ok-bd);   border-top-color: var(--sq-ok-bar); }
 .sw-wip  { background: var(--sq-wip-bg);  border-color: var(--sq-wip-bd);  border-top-color: var(--sq-wip-bar); }
 
+.ftr-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 5px;
+  background: var(--sq-ok-bg);
+  border: 1px solid var(--sq-ok-bd);
+  color: var(--sq-ok-fg);
+}
+.quota-pill.q-warn {
+  background: var(--sq-warn-bg);
+  border-color: var(--sq-warn-bd);
+  color: var(--sq-warn-fg);
+}
+.quota-pill.q-red {
+  background: var(--sq-over-bg);
+  border-color: var(--sq-over-bd);
+  color: var(--sq-over-fg);
+}
 .theme-ref-link {
   color: var(--text-2);
   text-decoration: none;
