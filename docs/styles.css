@@ -472,24 +472,8 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
     0 2px 4px rgba(28, 25, 23, 0.08);
 }
 
-/* Severity-Scaled Wiggle + Fast Wide Crimson Glow Pulse on Red (<80%) */
-@keyframes severityWiggle {
-  0%, 100% { transform: translate(0, 0) rotate(0deg); }
-  12% { transform: translate(calc(var(--wig-x, 1px) * -1), 0) rotate(calc(var(--wig-deg, 1deg) * -1)); }
-  24% { transform: translate(var(--wig-x, 1px), 0) rotate(var(--wig-deg, 1deg)); }
-  36% { transform: translate(calc(var(--wig-x, 1px) * -0.8), 0) rotate(calc(var(--wig-deg, 1deg) * -0.8)); }
-  48% { transform: translate(calc(var(--wig-x, 1px) * 0.6), 0) rotate(calc(var(--wig-deg, 1deg) * 0.6)); }
-  60% { transform: translate(0, 0) rotate(0deg); }
-}
-@keyframes redGlowPulse {
-  0%, 100% {
-    box-shadow: 0 0 0 1px rgba(198, 52, 52, 0.22), 0 0 8px 1px rgba(214, 52, 52, 0.20);
-  }
-  50% {
-    box-shadow: 0 0 0 4px rgba(198, 52, 52, 0.34), 0 0 var(--glow-blur, 24px) var(--glow-spread, 7px) rgba(214, 52, 52, 0.50);
-  }
-}
-/* Slower, Tighter Warm Amber Glow Pulse on Yellow (80-89%) */
+/* Big Red cards stay steady & flat paper-matte (no wiggle or red pulse) */
+/* Gentle Warm Amber Glow Pulse on Yellow (80-89%) cards */
 @keyframes yellowGlowPulse {
   0%, 100% {
     box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.14), 0 0 4px 0 rgba(226, 184, 56, 0.14);
@@ -498,16 +482,9 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
     box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.26), 0 0 13px 2px rgba(234, 179, 8, 0.38);
   }
 }
-.metric-card.is-alarm {
-  animation:
-    severityWiggle var(--wig-dur, 1.4s) ease-in-out infinite,
-    redGlowPulse var(--glow-dur, 1.1s) ease-in-out infinite;
-  transform-origin: center center;
-}
 .metric-card.is-warn-card {
   animation: yellowGlowPulse var(--glow-dur, 2.3s) ease-in-out infinite;
 }
-.metric-card.is-alarm:hover,
 .metric-card.is-warn-card:hover {
   animation-play-state: paused;
   transform: translateY(-2px);
