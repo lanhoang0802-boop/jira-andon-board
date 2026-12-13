@@ -130,6 +130,10 @@ function doGet(e) {
       return jsonOut_({ ok: true, sync_result: resD });
     }
 
+    if (action === 'img') {
+      return jsonOut_(fetchJiraImagePreview_(params.id || '', params.issue || '', params.file || ''));
+    }
+
     // Default: action === 'andon' (Served from chunked RAM CacheService in ~0.1s for 100+ concurrent viewers!)
     var mode = (params.mode || 'daily').toLowerCase();
     var autoFetch = params.auto !== '0';
@@ -925,7 +929,7 @@ function jiraFetchFullByKeys_(keys) {
   if (!keys || !keys.length) return [];
   var fields = [
     'summary', 'status', 'issuetype', 'project', 'created', 'updated', 'resolutiondate',
-    'assignee', 'labels', 'description', 'comment', 'issuelinks',
+    'assignee', 'labels', 'description', 'comment', 'issuelinks', 'attachment',
     FIELD_CLIENT_TAG, FIELD_ASSESSMENT, FIELD_DEADLINE, FIELD_LOCAL_STORAGE,
     FIELD_OUTPUT_BASIC, FIELD_OUTPUT_HDR, FIELD_OUTPUT_CREDIT
   ];
@@ -939,14 +943,87 @@ function jiraFetchFullByKeys_(keys) {
   return results;
 }
 
+function fetchJiraImagePreview_(attId, issueKey, fileName) {
+  var cfg = getConfig_();
+  var cache = CacheService.getScriptCache();
+  var resolvedId = String(attId || '').replace(/[^\d]/g, '');
+
+  // If older cached row didn't store the attachment id yet, resolve it once by issueKey + fileName (cached 6h)
+  if (!resolvedId && issueKey && fileName) {
+    var mapKey = 'attmap_' + issueKey;
+    var attMap = safeJson_(cache.get(mapKey), null);
+    if (!attMap) {
+      var iss = jiraRequest_('get', '/rest/api/3/issue/' + encodeURIComponent(issueKey) + '?fields=attachment', null);
+      var atts = (iss && iss.fields && iss.fields.attachment) ? iss.fields.attachment : [];
+      attMap = {};
+      for (var i = 0; i < atts.length; i++) {
+        if (atts[i] && atts[i].filename && atts[i].id) {
+          attMap[String(atts[i].filename).toLowerCase()] = String(atts[i].id);
+        }
+      }
+      try { cache.put(mapKey, JSON.stringify(attMap), 21600); } catch (e) {}
+    }
+    resolvedId = attMap[String(fileName).toLowerCase()] || '';
+  }
+
+  if (!resolvedId) {
+    return { ok: false, error: 'Attachment not found on Jira issue.' };
+  }
+
+  var contentUrl = cfg.baseUrl + '/rest/api/3/attachment/content/' + resolvedId;
+  var thumbUrl = cfg.baseUrl + '/rest/api/3/attachment/thumbnail/' + resolvedId;
+  var imgCacheKey = 'img_prev_' + resolvedId;
+  var cachedUri = cache.get(imgCacheKey);
+  if (cachedUri) {
+    return { ok: true, id: resolvedId, content_url: contentUrl, thumb_url: thumbUrl, data_uri: cachedUri, cached: true };
+  }
+
+  // Fetch lightweight Jira thumbnail (no disk/Drive download, RAM-only for instant hover preview)
+  var auth = Utilities.base64Encode(cfg.email + ':' + cfg.token);
+  var fetchUrl = thumbUrl;
+  RUN_URLFETCH_COUNT += 1;
+  var resp = UrlFetchApp.fetch(fetchUrl, {
+    method: 'get',
+    headers: { 'Authorization': 'Basic ' + auth },
+    followRedirects: true,
+    muteHttpExceptions: true
+  });
+  if (resp.getResponseCode() >= 400) {
+    // Fallback to content URL if Jira has no thumbnail for this image type
+    RUN_URLFETCH_COUNT += 1;
+    resp = UrlFetchApp.fetch(contentUrl, {
+      method: 'get',
+      headers: { 'Authorization': 'Basic ' + auth },
+      followRedirects: true,
+      muteHttpExceptions: true
+    });
+  }
+  if (resp.getResponseCode() >= 400) {
+    return { ok: false, id: resolvedId, content_url: contentUrl, error: 'Jira image HTTP ' + resp.getResponseCode() };
+  }
+
+  var blob = resp.getBlob();
+  var bytes = blob.getBytes();
+  var mime = blob.getContentType() || 'image/png';
+  // Guard huge raw files (>900KB) so we don't blow JSON payload size
+  if (bytes.length > 900000) {
+    return { ok: true, id: resolvedId, content_url: contentUrl, thumb_url: thumbUrl, data_uri: null, too_large: true };
+  }
+  var dataUri = 'data:' + mime + ';base64,' + Utilities.base64Encode(bytes);
+  if (dataUri.length < 95000) {
+    try { cache.put(imgCacheKey, dataUri, 21600); } catch (e) {}
+  }
+  return { ok: true, id: resolvedId, content_url: contentUrl, thumb_url: thumbUrl, data_uri: dataUri, cached: false };
+}
+
 // ============================================================================
-// ADF PARSER (Preserves Bold, Links, Exact Markdown Tables, @Mentions)
+// ADF PARSER (Preserves Bold, Links, Exact Markdown Tables, @Mentions, Image IDs)
 // ============================================================================
-function parseAdf_(node) {
+function parseAdf_(node, attMap) {
   if (!node) return '';
   if (typeof node === 'string') return node;
   if (Array.isArray(node)) {
-    return node.map(parseAdf_).join('');
+    return node.map(function(n) { return parseAdf_(n, attMap); }).join('');
   }
   if (typeof node !== 'object') return String(node);
   var t = node.type || '';
@@ -978,7 +1055,9 @@ function parseAdf_(node) {
     var mediaNames = [];
     for (var m = 0; m < content.length; m++) {
       var ma = (content[m] && content[m].attrs) || {};
-      mediaNames.push(ma.alt || ma.id || 'image');
+      var fname = ma.alt || ma.id || 'image';
+      var aid = (attMap && fname) ? (attMap[String(fname).toLowerCase()] || '') : '';
+      mediaNames.push(aid ? (fname + '|' + aid) : fname);
     }
     return '[Attached Image: ' + (mediaNames.join(', ') || 'image') + ']\n';
   }
@@ -990,7 +1069,7 @@ function parseAdf_(node) {
       var cells = [];
       var rCont = row.content || [];
       for (var c = 0; c < rCont.length; c++) {
-        var cellTxt = parseAdf_(rCont[c].content || []).trim().replace(/\n+/g, '<br>').replace(/\|/g, '&#124;');
+        var cellTxt = parseAdf_(rCont[c].content || [], attMap).trim().replace(/\n+/g, '<br>').replace(/\|/g, '&#124;');
         cells.push(cellTxt);
       }
       rowsMd.push('| ' + cells.join(' | ') + ' |');
@@ -1003,18 +1082,18 @@ function parseAdf_(node) {
   if (t === 'bulletList' || t === 'orderedList') {
     var items = [];
     for (var b = 0; b < content.length; b++) {
-      var itTxt = parseAdf_(content[b]).trim();
+      var itTxt = parseAdf_(content[b], attMap).trim();
       if (itTxt) items.push(' • ' + itTxt);
     }
     return items.join('\n') + '\n';
   }
   if (t === 'paragraph' || t === 'heading') {
-    return content.map(parseAdf_).join('') + '\n';
+    return content.map(function(n) { return parseAdf_(n, attMap); }).join('') + '\n';
   }
   if (t === 'blockquote' || t === 'panel') {
-    return content.map(parseAdf_).join('\n') + '\n';
+    return content.map(function(n) { return parseAdf_(n, attMap); }).join('\n') + '\n';
   }
-  return content.map(parseAdf_).join('');
+  return content.map(function(n) { return parseAdf_(n, attMap); }).join('');
 }
 
 // ============================================================================
@@ -1269,12 +1348,20 @@ function normalizeJiraIssue_(raw, role) {
     if (lk.outwardIssue && lk.outwardIssue.key) linkedKeys.push(lk.outwardIssue.key);
   }
 
+  var attMap = {};
+  var rawAtts = f.attachment || [];
+  for (var ai = 0; ai < rawAtts.length; ai++) {
+    if (rawAtts[ai] && rawAtts[ai].filename && rawAtts[ai].id) {
+      attMap[String(rawAtts[ai].filename).toLowerCase()] = String(rawAtts[ai].id);
+    }
+  }
+
   var rawCmts = (f.comment && f.comment.comments) ? f.comment.comments : [];
   var cmts = [];
   for (var c = 0; c < rawCmts.length; c++) {
     var rc = rawCmts[c];
     var author = (rc.author && rc.author.displayName) || 'Unknown';
-    var bodyTxt = parseAdf_(rc.body).trim();
+    var bodyTxt = parseAdf_(rc.body, attMap).trim();
     if (bodyTxt.length > 5000) bodyTxt = bodyTxt.slice(0, 5000) + '…';
     var jsdPub = (rc.jsdPublic === true || rc.jsdPublic === false) ? rc.jsdPublic : null;
     var cls = classifyCommentOrigin_(author, bodyTxt, jsdPub);
