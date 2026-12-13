@@ -745,11 +745,23 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
 .sw-ok   { background: var(--sq-ok-bg);   border-color: var(--sq-ok-bd);   border-top-color: var(--sq-ok-bar); }
 .sw-wip  { background: var(--sq-wip-bg);  border-color: var(--sq-wip-bd);  border-top-color: var(--sq-wip-bar); }
 
-.ftr-right {
+/* Separate Page Footer at Bottom-Right for Cloud Sheet Quota */
+.page-quota-footer {
+  position: fixed;
+  right: 18px;
+  bottom: 14px;
+  z-index: 35;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  justify-content: flex-end;
+  pointer-events: auto;
+}
+@media (max-width: 767px) {
+  .page-quota-footer {
+    position: static;
+    max-width: 1440px;
+    margin: 4px auto 0;
+    padding: 0 12px 6px;
+  }
 }
 .quota-pill {
   display: inline-flex;
@@ -758,11 +770,12 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 800;
-  padding: 3px 9px;
-  border-radius: 5px;
+  padding: 5px 11px;
+  border-radius: 6px;
   background: var(--sq-ok-bg);
   border: 1px solid var(--sq-ok-bd);
   color: var(--sq-ok-fg);
+  box-shadow: 0 2px 6px rgba(28, 25, 23, 0.10);
 }
 .quota-pill.q-warn {
   background: var(--sq-warn-bg);
