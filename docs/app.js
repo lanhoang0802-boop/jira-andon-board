@@ -160,12 +160,17 @@ async function fetchAndon(showLoadingNotice = false) {
     if (!data.ok) throw new Error(data.error || 'Failed to load Andon data');
     STATE.payload = data;
     STATE.fetchedAtMs = Date.now();
+    _consecutivePollErrs = 0;
     if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
     hideNotice();
     renderAll();
   } catch (err) {
+    _consecutivePollErrs = Math.min(4, _consecutivePollErrs + 1);
     if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
-    showNotice(`Sync connection issue: ${err.message}`, 'err');
+    // If we already have valid cards on screen during a background poll, avoid alarming popup on a 1-time hiccup
+    if (showLoadingNotice || !STATE.payload || _consecutivePollErrs >= 2) {
+      showNotice(`Sync connection issue: ${err.message}`, 'err');
+    }
   } finally {
     STATE.loading = false;
   }
@@ -189,7 +194,10 @@ async function triggerFetchMerge() {
       return;
     }
     await fetchAndon(false);
-    if (sr.ok) {
+    if (sr.cooldown) {
+      showNotice(`✓ ${sr.message || 'Already synced moments ago — refreshed latest data.'}`, 'ok');
+      setTimeout(() => hideNotice(), 3200);
+    } else if (sr.ok) {
       showNotice(
         `✓ Merged (${sr.elapsed_sec}s): ${sr.fetched_main} main + ${sr.fetched_sub} sub · ${sr.skipped_total} skipped`,
         'ok'
@@ -1129,10 +1137,33 @@ setInterval(() => {
   }
 }, 1000);
 
-// Poll backend every 20 seconds so live 2-minute Jira delta sync flows straight into the UI
-setInterval(() => {
-  fetchAndon(false);
-}, 20000);
+// Smart Auto-Poll (100+ Concurrent User Safe):
+// - Cloud/GAS mode: 30s base + 0..8s random jitter (spreads 100 browsers evenly across time)
+// - Local mode: 20s
+// - Pauses automatically when browser tab is minimized/hidden; refreshes immediately on return!
+// - Exponential backoff on consecutive errors (30s -> 60s -> 120s)
+let _consecutivePollErrs = 0;
+let _pollTimer = null;
+
+function scheduleNextPoll() {
+  if (_pollTimer) clearTimeout(_pollTimer);
+  const baseMs = GAS_URL ? 30000 : 20000;
+  const jitterMs = GAS_URL ? Math.floor(Math.random() * 8000) : 0;
+  const backoffMult = _consecutivePollErrs > 0 ? Math.min(4, Math.pow(2, _consecutivePollErrs - 1)) : 1;
+  const delayMs = (baseMs + jitterMs) * backoffMult;
+  _pollTimer = setTimeout(async () => {
+    if (!document.hidden) {
+      await fetchAndon(false);
+    }
+    scheduleNextPoll();
+  }, delayMs);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && (Date.now() - STATE.fetchedAtMs) > 15000) {
+    fetchAndon(false);
+  }
+});
 
 updateClocks();
-fetchAndon(true);
+fetchAndon(true).finally(() => scheduleNextPoll());
