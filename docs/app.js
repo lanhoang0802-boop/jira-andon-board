@@ -21,6 +21,7 @@ const STATE = {
   activeMetric: 'client_reply',
   activeBucket: 'all',   // all | over | within | ongoing
   expandedCases: new Set(), // Details rows are COLLAPSED by default for single-line high-density overview
+  peekCardId: null,         // Card currently expanded via 3-second hold peek
   dossierCaseId: null,
   dossierTab: 'qs',      // qs | comments | history
   payload: null,
@@ -438,6 +439,7 @@ function showOverview() {
 }
 
 function openMetricDetails(metricId, bucket = 'all') {
+  closeCardPeek();
   STATE.view = 'details';
   STATE.activeMetric = metricId;
   STATE.activeBucket = bucket;
@@ -568,9 +570,13 @@ function renderOverviewCards() {
     const stateCls = isAlarm ? 'is-alarm' : (isWarnCard ? 'is-warn-card' : '');
 
     const warnCount = card.warning_count ?? 0;
+    const compactSq = s => String(s || '').replace(/\s*([<>≤≥])\s*/g, '$1').trim();
+    const isPeekLocked = STATE.peekCardId === card.id;
+    const peekCls = isPeekLocked ? 'is-peek-full is-peek-locked' : '';
 
     return `
-      <article class="metric-card ${col.fgClass} ${stateCls}" style="${cardStyle}" onclick="openMetricDetails('${esc(card.id)}', 'all')">
+      <article class="metric-card ${col.fgClass} ${stateCls} ${peekCls}" data-card-id="${esc(card.id)}" style="${cardStyle}" oncontextmenu="return false;">
+        <button class="mc-peek-close" type="button" title="Collapse full preview" onclick="event.stopPropagation(); closeCardPeek();">✕</button>
         <div class="mc-top">
           <div class="mc-title-group">
             <span class="mc-slot">${slotNum}</span>
@@ -592,21 +598,25 @@ function renderOverviewCards() {
                title="${esc(card.over_label)} (Finished > SLA): ${card.over_count} case${card.over_count === 1 ? '' : 's'}"
                onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'over')">
             <b>${card.over_count}</b>
+            <span class="sq-lbl">${esc(compactSq(card.over_label))}</span>
           </div>
           <div class="tri-sq sq-warn ${warnCount > 0 ? 'has-active' : 'is-zero'}"
                title="${esc(card.warning_label || 'At Risk')} (In-Progress — Act Now!): ${warnCount} case${warnCount === 1 ? '' : 's'}"
                onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'warning')">
             <b>${warnCount}</b>
+            <span class="sq-lbl">Risk</span>
           </div>
           <div class="tri-sq sq-ok ${card.within_count === 0 ? 'is-zero' : ''}"
                title="${esc(card.within_label)} (Finished ≤ SLA): ${card.within_count} case${card.within_count === 1 ? '' : 's'}"
                onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'within')">
             <b>${card.within_count}</b>
+            <span class="sq-lbl">${esc(compactSq(card.within_label))}</span>
           </div>
           <div class="tri-sq sq-wip ${card.ongoing_count === 0 ? 'is-zero' : ''}"
                title="${esc(card.ongoing_label)} (In-Progress Safe): ${card.ongoing_count} case${card.ongoing_count === 1 ? '' : 's'}"
                onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'ongoing')">
             <b>${card.ongoing_count}</b>
+            <span class="sq-lbl">WIP</span>
           </div>
         </div>
       </article>
@@ -642,6 +652,140 @@ function renderOverviewCards() {
     : '';
 
   grid.innerHTML = cardsHtml + standbyHtml;
+  bindOverviewCardPeekHandlers();
+}
+
+function closeCardPeek() {
+  STATE.peekCardId = null;
+  document.querySelectorAll('.metric-card.is-peek-full, .metric-card.is-filling').forEach(el => {
+    if (el._peekTimer) { clearTimeout(el._peekTimer); el._peekTimer = null; }
+    el.classList.remove('is-filling', 'is-peek-full', 'is-peek-locked');
+  });
+}
+
+let _docPeekOutsideBound = false;
+function bindOverviewCardPeekHandlers() {
+  const FILL_MS = 3000;
+  const HOLD_SUPPRESS_MS = 280;
+
+  if (!_docPeekOutsideBound) {
+    _docPeekOutsideBound = true;
+    document.addEventListener('pointerdown', (e) => {
+      if (!STATE.peekCardId) return;
+      const insideCard = e.target.closest('.metric-card[data-card-id]');
+      if (!insideCard || insideCard.dataset.cardId !== STATE.peekCardId) {
+        closeCardPeek();
+      }
+    });
+  }
+
+  document.querySelectorAll('.metric-card[data-card-id]').forEach(cardEl => {
+    const cardId = cardEl.dataset.cardId;
+    let downAt = 0;
+    let downX = 0;
+    let downY = 0;
+    let isHolding = false;
+    let suppressClickUntil = 0;
+
+    const clearTimer = () => {
+      if (cardEl._peekTimer) {
+        clearTimeout(cardEl._peekTimer);
+        cardEl._peekTimer = null;
+      }
+    };
+
+    const startFill = (lockOnComplete) => {
+      clearTimer();
+      if (cardEl.classList.contains('is-peek-full')) return;
+      cardEl.classList.remove('is-filling');
+      void cardEl.offsetWidth; // Restart 3s linear sweep cleanly
+      cardEl.classList.add('is-filling');
+      cardEl._peekTimer = setTimeout(() => {
+        cardEl._peekTimer = null;
+        cardEl.classList.remove('is-filling');
+        cardEl.classList.add('is-peek-full');
+        if (lockOnComplete) {
+          STATE.peekCardId = cardId;
+          cardEl.classList.add('is-peek-locked');
+          suppressClickUntil = Date.now() + 700;
+        }
+      }, FILL_MS);
+    };
+
+    const cancelFill = (collapseUnlocked) => {
+      clearTimer();
+      cardEl.classList.remove('is-filling');
+      if (collapseUnlocked && !cardEl.classList.contains('is-peek-locked')) {
+        cardEl.classList.remove('is-peek-full');
+      }
+    };
+
+    // Desktop mouse hover: 3s left-to-right fill -> reveal full details
+    cardEl.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      startFill(false);
+    });
+    cardEl.addEventListener('pointerleave', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      isHolding = false;
+      cancelFill(true);
+    });
+
+    // Touch hold OR Mouse hold: 3s fill -> lock full view open; release does NOT open Details!
+    cardEl.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.tri-sq') || e.target.closest('.mc-peek-close')) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      isHolding = true;
+      downAt = Date.now();
+      downX = e.clientX;
+      downY = e.clientY;
+      // Close any other locked peek card first
+      if (STATE.peekCardId && STATE.peekCardId !== cardId) closeCardPeek();
+      startFill(true);
+    });
+
+    cardEl.addEventListener('pointermove', (e) => {
+      if (!isHolding) return;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 14) {
+        isHolding = false;
+        suppressClickUntil = Date.now() + 400;
+        cancelFill(true);
+      }
+    });
+
+    const onRelease = () => {
+      if (!isHolding) return;
+      isHolding = false;
+      const heldMs = Date.now() - downAt;
+      if (heldMs >= HOLD_SUPPRESS_MS || cardEl.classList.contains('is-peek-locked')) {
+        // Hold-and-release MUST NOT navigate into Details tab
+        suppressClickUntil = Date.now() + 500;
+      }
+      if (!cardEl.classList.contains('is-peek-locked')) {
+        cancelFill(true);
+      }
+    };
+    cardEl.addEventListener('pointerup', onRelease);
+    cardEl.addEventListener('pointercancel', () => {
+      isHolding = false;
+      cancelFill(true);
+    });
+
+    cardEl.addEventListener('click', (e) => {
+      if (e.target.closest('.tri-sq') || e.target.closest('.mc-peek-close')) return;
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (cardEl.classList.contains('is-peek-locked')) {
+        // Already peeking full card -> tapping card body collapses cleanly instead of leaving
+        closeCardPeek();
+        return;
+      }
+      openMetricDetails(cardId, 'all');
+    });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -899,7 +1043,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
 
       ${isCollapsed ? '' : `
       <div class="cdc-body">
-        <div class="cdc-grid" style="grid-template-columns: 1fr 1fr;">
+        <div class="cdc-grid cdc-grid-even">
           <div class="cdc-pane">
             <div class="cdc-pane-bar client-bar">
               <div class="cdc-pane-title">
