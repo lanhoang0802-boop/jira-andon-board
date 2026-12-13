@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="only light">
   <link rel="icon" href="data:,">
   <title>Operations Andon Board — Bright Caro Paper-Matte</title>
-  <link rel="stylesheet" href="styles.css?v=20261213-cloud12">
+  <link rel="stylesheet" href="styles.css?v=20261213-cloud13">
 </head>
 <body>
   <!-- Sticky Top Command Bar (Flat Paper-Matte) -->
@@ -48,9 +48,10 @@
     <!-- Custom Date Picker Bar (Only shown when Custom is selected) -->
     <div class="custom-bar" id="customBar" style="display: none;">
       <div class="custom-bar-inner">
-        <label>From (VN): <input type="date" id="customStart"></label>
-        <label>To (VN): <input type="date" id="customEnd"></label>
-        <button class="impala-btn impala-sm" style="width:138px;" onclick="applyCustomRange()">
+        <label class="date-field"><span class="date-lbl">From (VN):</span><input type="date" id="customStart" aria-label="Start date (VN)"></label>
+        <span class="date-sep-arrow" aria-hidden="true">→</span>
+        <label class="date-field"><span class="date-lbl">To (VN):</span><input type="date" id="customEnd" aria-label="End date (VN)"></label>
+        <button class="impala-btn impala-sm apply-range-btn" onclick="applyCustomRange()" title="Apply custom VN date range">
           <span class="text">Apply Range</span>
           <span class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></span>
         </button>
@@ -138,7 +139,7 @@
     </div>
   </footer>
 
-  <script src="config.js?v=20261213-cloud12"></script>
-  <script src="app.js?v=20261213-cloud12"></script>
+  <script src="config.js?v=20261213-cloud13"></script>
+  <script src="app.js?v=20261213-cloud13"></script>
 </body>
 </html>
