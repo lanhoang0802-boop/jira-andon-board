@@ -380,17 +380,46 @@ function renderHeader() {
   document.getElementById('periodSummary').textContent =
     `${totalCases} tracked case${totalCases === 1 ? '' : 's'} · Click any card or counter for details`;
 
-  // Update Google Sheet / Apps Script daily trigger quota pill at bottom footer (cloud mode)
+  // Update Google Sheet / Apps Script daily trigger quota pill at bottom-right footer (cloud mode)
+  // Automatically turns SOLID RED if quota reached, Google returns quota error, OR auto-sync is stale (>10m)!
   const qEl = document.getElementById('quotaPill');
   if (qEl) {
     const q = p.quota;
     if (q && q.limit_min) {
       const pct = Number(q.pct_used || 0);
-      const cls = pct >= 85 ? 'quota-pill q-red' : (pct >= 60 ? 'quota-pill q-warn' : 'quota-pill');
-      qEl.className = cls;
+      const rem = Number(q.remaining_min ?? q.limit_min);
+      const errTxt = String(sync.error || '').toLowerCase();
+      const hasQuotaErr = /computer time|quota|too many times|limit|exceeded/.test(errTxt);
+      const isStaleTrigger = (age != null && age > 600); // >10 min since last sync (4 missed 2.5m cycles)
+      const isExhausted = hasQuotaErr || rem <= 2 || pct >= 98 || isStaleTrigger;
+
+      if (isExhausted) {
+        qEl.className = 'quota-pill q-critical';
+        const reason = hasQuotaErr
+          ? 'Google Quota Reached'
+          : (rem <= 2 || pct >= 98 ? 'Daily Quota Reached (0m left)' : `Auto-Sync Paused (${Math.floor(age / 60)}m ago)`);
+        qEl.textContent = `⛔ ${reason} · Use Fetch & Merge`;
+      } else if (pct >= 85 || rem <= 12) {
+        qEl.className = 'quota-pill q-red';
+        qEl.textContent = `⚠️ Sheet Quota Low: ${rem}m / ${q.limit_min}m left (${pct}% · ${q.runs_today} runs)`;
+      } else if (pct >= 60) {
+        qEl.className = 'quota-pill q-warn';
+        qEl.textContent = `⏱ Sheet Quota: ${rem}m / ${q.limit_min}m left (${pct}% · ${q.runs_today} runs)`;
+      } else {
+        qEl.className = 'quota-pill';
+        qEl.textContent = `⏱ Sheet Quota: ${rem}m / ${q.limit_min}m left (${pct}% · ${q.runs_today} runs)`;
+      }
+
       qEl.style.display = 'inline-flex';
-      qEl.textContent = `⏱ Sheet Quota: ${q.remaining_min}m / ${q.limit_min}m left (${pct}% · ${q.runs_today} runs)`;
-      qEl.title = `${q.schedule_label || 'Auto-sync'} · Used ${q.used_min}m (${q.used_sec}s) today (${q.date_vn}) · Last run: ${q.last_run_sec != null ? q.last_run_sec + 's' : '—'} at ${q.last_run_vn || '—'} VN · Full daily history in Andon_Quota_Log tab`;
+      const extra = [];
+      if (q.urlfetch_calls != null) extra.push(`Jira calls: ${q.urlfetch_calls}/${q.urlfetch_limit || 20000}`);
+      if (q.web_hits != null) extra.push(`Web hits: ${q.web_hits} (${q.ram_cache_rate ?? 100}% RAM)`);
+      if (q.max_run_sec != null) extra.push(`Max run: ${q.max_run_sec}s`);
+      if (q.lock_busy) extra.push(`Lock busy: ${q.lock_busy}`);
+      if (q.errors_count) extra.push(`Errors: ${q.errors_count}`);
+      qEl.title = `${q.schedule_label || 'Auto-sync'} · Used ${q.used_min}m (${q.used_sec}s) today (${q.date_vn}) · Last run: ${q.last_run_sec != null ? q.last_run_sec + 's' : '—'} at ${q.last_run_vn || '—'} VN` +
+        (extra.length ? ` · ${extra.join(' · ')}` : '') +
+        ` · Full logs in Andon_Quota_Log & Andon_Event_Log`;
     } else {
       qEl.style.display = 'none';
     }
