@@ -124,40 +124,136 @@ function vnTodayStr() {
 }
 
 // ---------------------------------------------------------------------------
-// API Fetching & Period Switching
+// API Fetching, Client-Side SWR Cache & Instant Period Switching
 // ---------------------------------------------------------------------------
-function buildQueryParams() {
+const CLIENT_CACHE = new Map();      // key -> { data, ts }
+const INFLIGHT_FETCHES = new Map();  // key -> Promise<data>
+const CLIENT_FRESH_MS = 25000;       // 25s fresh window before silent background refresh
+const SESSION_TTL_MS  = 5 * 60000;   // 5m sessionStorage warm boot on browser refresh
+let _fetchSeq = 0;
+
+function periodCacheKey(mode = STATE.mode, start = STATE.customStart, end = STATE.customEnd) {
+  return mode === 'custom'
+    ? `custom:${start || ''}:${end || vnTodayStr()}`
+    : mode;
+}
+
+function buildQueryParams(mode = STATE.mode, start = STATE.customStart, end = STATE.customEnd) {
   const p = new URLSearchParams();
-  p.set('mode', STATE.mode);
-  if (STATE.mode === 'custom' && STATE.customStart) {
-    p.set('start', STATE.customStart);
-    p.set('end', STATE.customEnd || vnTodayStr());
+  p.set('mode', mode);
+  if (mode === 'custom' && start) {
+    p.set('start', start);
+    p.set('end', end || vnTodayStr());
   }
   return p.toString();
 }
 
-let _loadingToastTimer = null;
-
-async function fetchAndon(showLoadingNotice = false) {
-  if (STATE.loading) return;
-  STATE.loading = true;
-  if (_loadingToastTimer) clearTimeout(_loadingToastTimer);
-  if (showLoadingNotice) {
-    // Only show syncing toast if fetch takes >180ms (zero flash on instant cached switches!)
-    _loadingToastTimer = setTimeout(() => {
-      if (STATE.loading) showNotice(`↻ Loading ${STATE.mode.toUpperCase()} data...`, 'info');
-    }, 180);
-  }
+function readCachedPeriod(key) {
+  const mem = CLIENT_CACHE.get(key);
+  if (mem) return mem;
   try {
+    const raw = sessionStorage.getItem('andon_v1_' + key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.data && (Date.now() - Number(parsed.ts || 0)) < SESSION_TTL_MS) {
+      CLIENT_CACHE.set(key, parsed);
+      return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function writeCachedPeriod(key, data) {
+  const entry = { data, ts: Date.now() };
+  CLIENT_CACHE.set(key, entry);
+  try {
+    sessionStorage.setItem('andon_v1_' + key, JSON.stringify(entry));
+  } catch (_) {
+    // Ignore storage quota errors (in-memory CLIENT_CACHE still serves instant switches)
+  }
+  return entry;
+}
+
+function clearClientPeriodCache() {
+  CLIENT_CACHE.clear();
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('andon_v1_')) sessionStorage.removeItem(k);
+    }
+  } catch (_) {}
+}
+
+function fetchPeriodData(mode, start, end) {
+  const key = periodCacheKey(mode, start, end);
+  if (INFLIGHT_FETCHES.has(key)) return INFLIGHT_FETCHES.get(key);
+
+  const prom = (async () => {
     if (!IS_LOCAL_HOST && !GAS_URL && !API_BASE) {
       throw new Error('Google Apps Script Web App URL is not set yet in docs/config.js');
     }
+    const qs = buildQueryParams(mode, start, end);
     const url = GAS_URL
-      ? `${GAS_URL}?action=andon&${buildQueryParams()}`
-      : `${API_BASE}/api/andon?${buildQueryParams()}`;
+      ? `${GAS_URL}?action=andon&${qs}`
+      : `${API_BASE}/api/andon?${qs}`;
     const res = await fetch(url, GAS_URL ? {} : { cache: 'no-store' });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Failed to load Andon data');
+    writeCachedPeriod(key, data);
+    return data;
+  })().finally(() => {
+    INFLIGHT_FETCHES.delete(key);
+  });
+
+  INFLIGHT_FETCHES.set(key, prom);
+  return prom;
+}
+
+function prefetchPeriod(mode) {
+  if (!mode || mode === 'custom') return;
+  const key = periodCacheKey(mode);
+  const cached = readCachedPeriod(key);
+  if (cached && (Date.now() - cached.ts) < CLIENT_FRESH_MS) return;
+  if (INFLIGHT_FETCHES.has(key)) return;
+  // Quietly warm cache on hover intent so clicking Week/Month feels instant
+  fetchPeriodData(mode).catch(() => {});
+}
+
+let _loadingToastTimer = null;
+
+async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
+  const mode = STATE.mode;
+  const start = STATE.customStart;
+  const end = STATE.customEnd;
+  const key = periodCacheKey(mode, start, end);
+  const seq = ++_fetchSeq;
+
+  // 1. Stale-While-Revalidate: show cached view IMMEDIATELY (0ms!) with zero Loading popup
+  const cached = forceNetwork ? null : readCachedPeriod(key);
+  if (cached) {
+    STATE.payload = cached.data;
+    STATE.fetchedAtMs = cached.ts;
+    if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
+    hideNotice();
+    renderAll();
+    // If still fresh (<25s), skip redundant network call completely!
+    if ((Date.now() - cached.ts) < CLIENT_FRESH_MS) {
+      return;
+    }
+    showLoadingNotice = false; // Refresh silently in background without showing a toast
+  }
+
+  STATE.loading = true;
+  if (_loadingToastTimer) clearTimeout(_loadingToastTimer);
+  if (showLoadingNotice) {
+    // Only show syncing toast if uncached fetch takes >220ms
+    _loadingToastTimer = setTimeout(() => {
+      if (STATE.loading && seq === _fetchSeq) showNotice(`↻ Loading ${mode.toUpperCase()} data...`, 'info');
+    }, 220);
+  }
+  try {
+    const data = await fetchPeriodData(mode, start, end);
+    if (seq !== _fetchSeq) return; // Ignore stale response if user already switched tabs
     STATE.payload = data;
     STATE.fetchedAtMs = Date.now();
     _consecutivePollErrs = 0;
@@ -165,14 +261,14 @@ async function fetchAndon(showLoadingNotice = false) {
     hideNotice();
     renderAll();
   } catch (err) {
+    if (seq !== _fetchSeq) return;
     _consecutivePollErrs = Math.min(4, _consecutivePollErrs + 1);
     if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
-    // If we already have valid cards on screen during a background poll, avoid alarming popup on a 1-time hiccup
     if (showLoadingNotice || !STATE.payload || _consecutivePollErrs >= 2) {
       showNotice(`Sync connection issue: ${err.message}`, 'err');
     }
   } finally {
-    STATE.loading = false;
+    if (seq === _fetchSeq) STATE.loading = false;
   }
 }
 
@@ -193,7 +289,8 @@ async function triggerFetchMerge() {
       showNotice(`⏳ ${sr.error || 'Another user is currently syncing. Please wait a moment.'}`, 'err');
       return;
     }
-    await fetchAndon(false);
+    clearClientPeriodCache();
+    await fetchAndon(false, true);
     if (sr.cooldown) {
       showNotice(`✓ ${sr.message || 'Already synced moments ago — refreshed latest data.'}`, 'ok');
       setTimeout(() => hideNotice(), 3200);
@@ -312,7 +409,6 @@ function showOverview() {
   STATE.view = 'overview';
   document.getElementById('viewOverview').style.display = 'block';
   document.getElementById('viewDetails').style.display = 'none';
-  updateMobileNav();
 }
 
 function openMetricDetails(metricId, bucket = 'all') {
@@ -323,19 +419,7 @@ function openMetricDetails(metricId, bucket = 'all') {
   document.getElementById('viewOverview').style.display = 'none';
   document.getElementById('viewDetails').style.display = 'block';
   renderDetails();
-  updateMobileNav();
   window.scrollTo({ top: 0, behavior: 'smooth' });
-}
-
-function updateMobileNav() {
-  document.querySelectorAll('.mnav-btn').forEach(b => b.classList.remove('active'));
-  if (STATE.view === 'overview') {
-    document.getElementById('mnavOverview')?.classList.add('active');
-  } else if (STATE.activeBucket === 'warning' || STATE.activeBucket === 'ongoing') {
-    document.getElementById('mnavOngoing')?.classList.add('active');
-  } else if (STATE.activeBucket === 'over') {
-    document.getElementById('mnavBreach')?.classList.add('active');
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -423,13 +507,6 @@ function renderHeader() {
     } else {
       qEl.style.display = 'none';
     }
-  }
-
-  // Update mobile nav counts
-  const card1 = (p.cards || [])[0];
-  if (card1) {
-    document.getElementById('mnavOngoingLbl').textContent = `At Risk (${card1.warning_count || 0})`;
-    document.getElementById('mnavBreachLbl').textContent = `>30m (${card1.over_count || 0})`;
   }
 }
 
@@ -1182,7 +1259,7 @@ function scheduleNextPoll() {
   const delayMs = (baseMs + jitterMs) * backoffMult;
   _pollTimer = setTimeout(async () => {
     if (!document.hidden) {
-      await fetchAndon(false);
+      await fetchAndon(false, true);
     }
     scheduleNextPoll();
   }, delayMs);
@@ -1190,7 +1267,7 @@ function scheduleNextPoll() {
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && (Date.now() - STATE.fetchedAtMs) > 15000) {
-    fetchAndon(false);
+    fetchAndon(false, true);
   }
 });
 
