@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="only light">
   <link rel="icon" href="data:,">
   <title>Operations Andon Board — Bright Caro Paper-Matte</title>
-  <link rel="stylesheet" href="styles.css?v=20261213-cloud14">
+  <link rel="stylesheet" href="styles.css?v=20261213-cloud15">
 </head>
 <body>
   <!-- Sticky Top Command Bar (Flat Paper-Matte) -->
@@ -126,6 +126,10 @@
     <div class="sheet" id="sheetContent" role="dialog" aria-modal="true"></div>
   </div>
 
+  <!-- HOVER / HOLD JIRA IMAGE PREVIEW POPOVER -->
+  <div class="img-preview-backdrop" id="imgPreviewBackdrop" style="display:none;" onclick="closeImgPreview()"></div>
+  <div class="img-preview-pop" id="imgPreviewPop" style="display:none;"></div>
+
   <!-- UNIFIED BOTTOM STATUS BAR (Auto-Refresh Countdown / Loading Notices + Sheet Quota) -->
   <footer class="status-footer" id="pageQuotaFooter">
     <div class="status-footer-inner">
@@ -139,7 +143,7 @@
     </div>
   </footer>
 
-  <script src="config.js?v=20261213-cloud14"></script>
-  <script src="app.js?v=20261213-cloud14"></script>
+  <script src="config.js?v=20261213-cloud15"></script>
+  <script src="app.js?v=20261213-cloud15"></script>
 </body>
 </html>
