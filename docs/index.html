@@ -6,13 +6,13 @@
   <meta name="color-scheme" content="only light">
   <link rel="icon" href="data:,">
   <title>Operations Andon Board — Bright Caro Paper-Matte</title>
-  <link rel="stylesheet" href="styles.css?v=20261213-cloud15">
+  <link rel="stylesheet" href="styles.css?v=20261213-cloud16">
 </head>
 <body>
   <!-- Sticky Top Command Bar (Flat Paper-Matte) -->
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
+      <div class="brand" id="topbarBrand">
         <div class="master-light" id="masterLight" title="Overall System Status"></div>
         <div>
           <h1>ANDON DISPLAY BOARD</h1>
@@ -21,6 +21,17 @@
             <span class="sep">·</span>
             <span class="clocks" id="dualClocks">🇳🇴 --:-- &nbsp;|&nbsp; 🇻🇳 --:--</span>
           </div>
+        </div>
+      </div>
+
+      <!-- Swaps in place of Brand when scrolled down inside Details view (0px extra height) -->
+      <div class="topbar-details-crumb" id="topbarDetailsCrumb" style="display: none;">
+        <button class="crumb-back-btn" type="button" onclick="showOverview()" title="Back to Andon Board Overview">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <div class="crumb-text">
+          <span class="crumb-title" id="crumbTitle">Client Comment Reply</span>
+          <span class="crumb-avg" id="crumbAvg">—</span>
         </div>
       </div>
 
@@ -143,7 +154,7 @@
     </div>
   </footer>
 
-  <script src="config.js?v=20261213-cloud15"></script>
-  <script src="app.js?v=20261213-cloud15"></script>
+  <script src="config.js?v=20261213-cloud16"></script>
+  <script src="app.js?v=20261213-cloud16"></script>
 </body>
 </html>
