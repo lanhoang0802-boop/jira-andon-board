@@ -388,7 +388,7 @@ body::after {
   color: var(--muted);
 }
 
-/* Clean 4-Card Row on Desktop · 2x2 on Tablet/Phone (Zero Scrambling) */
+/* Clean 4-Card Row on Desktop · 2x2 on Tablet · 1-Col Landscape Bars on Mobile */
 .cards-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -396,9 +396,6 @@ body::after {
 }
 @media (max-width: 1080px) {
   .cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-}
-@media (max-width: 480px) {
-  .cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 }
 
 /* Flat Matte Paper KPI Card */
@@ -736,8 +733,8 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   .page-quota-footer {
     position: static;
     max-width: 1440px;
-    margin: 4px auto 0;
-    padding: 0 12px 6px;
+    margin: 2px auto 0;
+    padding: 0 12px 72px;
   }
 }
 .quota-pill {
@@ -1921,19 +1918,179 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   padding: 7px 6px calc(7px + env(safe-area-inset-bottom));
   justify-content: space-around;
 }
+/* ==========================================================================
+   PROGRESSIVE RESPONSIVE MOBILE LAYOUT (LANDSCAPE ANDON CARDS)
+   - > 1080px  : 4-col full vertical cards (all details)
+   - 768-1080px: 2x2 full vertical cards (all details)
+   - 600-767px : 1-col landscape cards (Name + Color + % + Avg + 4 squares)
+   - 380-599px : 1-col landscape cards (Name + Color + % + Yellow At-Risk sq)
+   - <= 379px  : 1-col ultra-clean landscape cards (Name + Color + Yellow sq)
+   ========================================================================== */
 @media (max-width: 767px) {
   .mobile-nav { display: flex; }
   .hide-sm { display: none; }
-  .topbar-inner { padding: 10px 14px; }
-  .main-wrap { padding: 12px; }
-  .andon-chassis { padding: 12px; }
-  .metric-card { min-height: 175px; padding: 11px 10px 9px; gap: 10px; }
-  .mc-title { font-size: 12.5px; }
-  .mc-avg-val { font-size: 22px; }
-  .mc-avg-sub { font-size: 10px; }
-  .tri-sq { padding: 7px 2px; }
+
+  /* Compact sticky header so cards appear cleanly above the fold */
+  .topbar-inner { padding: 8px 12px; gap: 8px; }
+  .brand { gap: 9px; }
+  .brand h1 { font-size: 14px; letter-spacing: 1px; }
+  .brand-meta { font-size: 10.5px; gap: 5px; }
+  .controls-cluster { width: 100%; gap: 7px; justify-content: space-between; }
+  .period-seg {
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .p-btn { padding: 5px 4px; font-size: 11.5px; text-align: center; }
+  .action-btns { width: 100%; justify-content: space-between; gap: 6px; }
+  .impala-btn.impala-sm { height: 30px; font-size: 11px; }
+  .icon-btn { padding: 5px 10px; font-size: 11.5px; }
+
+  .main-wrap { padding: 10px 10px 12px; }
+  .andon-chassis { padding: 11px 11px 10px; }
+  .period-strip {
+    padding-bottom: 8px;
+    margin-bottom: 10px;
+    gap: 6px;
+  }
+  .period-label { font-size: 15px; }
+  .spectrum-legend,
+  .period-hint { display: none; }
+
+  /* Switch to 1-Column Horizontal Landscape Andon Bars */
+  .cards-grid {
+    grid-template-columns: 1fr;
+    gap: 9px;
+  }
+  .metric-card.is-standby { display: none; }
+
+  .metric-card {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 66px;
+    padding: 11px 13px;
+    gap: 12px;
+  }
+  body.mode-soft .metric-card:not(.is-standby) {
+    border-top: 1.5px solid var(--c-border);
+    border-left: 7px solid var(--c-matte);
+  }
+
+  /* Left: Clean Title (+ optional % pill) */
+  .mc-top {
+    flex: 1 1 auto;
+    min-width: 0;
+    align-items: center;
+    gap: 8px;
+  }
+  .mc-title-group {
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .mc-slot {
+    font-size: 10px;
+    padding: 3px 5px;
+    margin-top: 0;
+  }
+  .mc-title {
+    font-size: 14.5px;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mc-target { display: none; }
+  .mc-pct-pill {
+    font-size: 13px;
+    padding: 4px 7px;
+  }
+
+  /* Middle (600-767px): Compact inline Avg without long subtitle */
+  .mc-mid {
+    flex: 0 0 auto;
+    padding: 0;
+    align-items: flex-end;
+    text-align: right;
+  }
+  .mc-avg-val {
+    font-size: 17px;
+    letter-spacing: -0.5px;
+    white-space: nowrap;
+  }
+  .mc-avg-sub { display: none; }
+
+  /* Right: Compact horizontal square cluster */
+  .tri-tray {
+    width: auto;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0;
+  }
+  .tri-sq {
+    min-width: 36px;
+    height: 38px;
+    padding: 0 6px;
+  }
   .tri-sq b { font-size: 16px; }
+
   .cases-grid { grid-template-columns: 1fr; }
+}
+
+/* Portrait Mobile (<= 599px): Progressive Disclosure -> Color + Name + % + Yellow At-Risk Square ONLY */
+@media (max-width: 599px) {
+  .metric-card {
+    min-height: 60px;
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .mc-slot,
+  .mc-mid { display: none; }
+
+  .mc-title {
+    font-size: 15px;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+  }
+  .mc-pct-pill {
+    font-size: 13px;
+    padding: 4px 8px;
+  }
+
+  /* Keep ONLY the Yellow At-Risk square prominent so immediate-attention tasks stand out */
+  .tri-sq.sq-over,
+  .tri-sq.sq-ok,
+  .tri-sq.sq-wip {
+    display: none;
+  }
+  .tri-sq.sq-warn {
+    min-width: 46px;
+    height: 42px;
+    padding: 0 10px;
+    border-radius: 7px;
+  }
+  .tri-sq.sq-warn b { font-size: 19px; }
+}
+
+/* Ultra-Narrow Screens (<= 379px): Pure Minimalist Andon Signal -> Color + Name + Yellow Square */
+@media (max-width: 379px) {
+  .mc-pct-pill { display: none; }
+  .metric-card {
+    min-height: 56px;
+    padding: 9px 11px;
+    gap: 8px;
+  }
+  .mc-title { font-size: 14px; }
+  .tri-sq.sq-warn {
+    min-width: 44px;
+    height: 40px;
+  }
+  .tri-sq.sq-warn b { font-size: 18px; }
 }
 .mnav-btn {
   border: none;
