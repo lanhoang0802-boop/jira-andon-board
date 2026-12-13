@@ -1,0 +1,1122 @@
+/**
+ * Jira Live Andon Board — Bright Glass Cockpit Frontend
+ * Supports:
+ *   - Local mode (API_BASE = '' -> talks to local server.py /api/...)
+ *   - GitHub Pages mode later (set window.ANDON_API_BASE = 'https://...')
+ *   - Overview Interface (ONLY the Metric Cards with Avg + 3 mini counters)
+ *   - Details Interface + Case Dossier Bottom-Sheet / Modal
+ *   - Daily (default), Week, Month, and Custom Oslo date timeframes
+ *   - Live 1-second browser timers + 20-second background API polling
+ */
+
+const IS_LOCAL_HOST = /^(localhost|127\.0\.0\.1|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|10\.|169\.254\.)/.test(window.location.hostname || '');
+const GAS_URL = (!IS_LOCAL_HOST && window.ANDON_GAS_URL) ? String(window.ANDON_GAS_URL).trim() : '';
+const API_BASE = window.ANDON_API_BASE || '';
+
+const STATE = {
+  mode: 'daily',         // daily | week | month | custom
+  customStart: '',
+  customEnd: '',
+  view: 'overview',      // overview | details
+  activeMetric: 'client_reply',
+  activeBucket: 'all',   // all | over | within | ongoing
+  expandedCases: new Set(), // Details rows are COLLAPSED by default for single-line high-density overview
+  dossierCaseId: null,
+  dossierTab: 'qs',      // qs | comments | history
+  payload: null,
+  fetchedAtMs: Date.now(),
+  loading: false,
+};
+
+// ---------------------------------------------------------------------------
+// Formatting Helpers
+// ---------------------------------------------------------------------------
+function esc(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fmtSec(sec) {
+  if (sec == null || Number.isNaN(sec)) return '—';
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m < 60) return `${m}m ${String(r).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return `${h}h ${String(rm).padStart(2, '0')}m`;
+}
+
+function getTickDeltaSec() {
+  return Math.max(0, (Date.now() - STATE.fetchedAtMs) / 1000);
+}
+
+function liveCaseSeconds(c) {
+  const dt = getTickDeltaSec();
+  const isReplyLive = !c.c_reply_done && c.reply_bucket !== 'none' && c.reply_bucket !== 'no_reply_closed';
+  const isQsLive = !c.qs_done && c.qs_bucket !== 'none';
+  const isFixLive = !c.fix_done && c.fix_bucket !== 'none';
+  const replySec = isReplyLive && c.reply_sec != null ? c.reply_sec + dt : c.reply_sec;
+  const qsSec = isQsLive && c.qs_sec != null ? c.qs_sec + dt : c.qs_sec;
+  const fixSec = isFixLive && c.fix_sec != null ? c.fix_sec + dt : c.fix_sec;
+  let fixSpeedSec = c.fix_speed_sec;
+  if (isFixLive && fixSec != null && c.total_output > 0) {
+    fixSpeedSec = fixSec / c.total_output;
+  }
+  return { replySec, qsSec, fixSec, fixSpeedSec };
+}
+
+/**
+ * Continuous Matte Print-Ink Palette (Bright Caro Paper-Matte theme):
+ * Red (<80%) -> Amber Ochre (80%) -> Mustard Yellow (85%) -> Leaf/Botanical Green (90-100%).
+ * Returns flat matte fill, darker matte border, soft paper tint, and high-contrast ink foreground.
+ */
+const GRADIENT_STOPS = [
+  { p: 0,   r: 198, g: 52,  b: 52  }, // Deep Matte Crimson
+  { p: 65,  r: 214, g: 72,  b: 64  }, // Matte Vermilion Red
+  { p: 80,  r: 224, g: 146, b: 44  }, // Matte Amber Ochre
+  { p: 85,  r: 226, g: 184, b: 56  }, // Matte Mustard Yellow
+  { p: 90,  r: 78,  g: 168, b: 92  }, // Matte Leaf Green
+  { p: 100, r: 47,  g: 158, b: 84  }, // Matte Botanical Green
+];
+
+function pctToGradientColor(rawPct) {
+  const pct = Math.max(0, Math.min(100, Number(rawPct ?? 100)));
+  let lo = GRADIENT_STOPS[0];
+  let hi = GRADIENT_STOPS[GRADIENT_STOPS.length - 1];
+  for (let i = 0; i < GRADIENT_STOPS.length - 1; i++) {
+    if (pct >= GRADIENT_STOPS[i].p && pct <= GRADIENT_STOPS[i + 1].p) {
+      lo = GRADIENT_STOPS[i];
+      hi = GRADIENT_STOPS[i + 1];
+      break;
+    }
+  }
+  const span = Math.max(1, hi.p - lo.p);
+  const t = (pct - lo.p) / span;
+  const r = Math.round(lo.r + (hi.r - lo.r) * t);
+  const g = Math.round(lo.g + (hi.g - lo.g) * t);
+  const b = Math.round(lo.b + (hi.b - lo.b) * t);
+
+  const bdR = Math.round(r * 0.76), bdG = Math.round(g * 0.76), bdB = Math.round(b * 0.76);
+  const tintR = Math.round(252 - (255 - r) * 0.14);
+  const tintG = Math.round(251 - (255 - g) * 0.14);
+  const tintB = Math.round(248 - (255 - b) * 0.14);
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  const isDarkFg = luma > 154;
+
+  return {
+    main: `rgb(${r}, ${g}, ${b})`,
+    border: `rgb(${bdR}, ${bdG}, ${bdB})`,
+    paperTint: `rgb(${tintR}, ${tintG}, ${tintB})`,
+    fg: isDarkFg ? '#1c1917' : '#ffffff',
+    fgClass: isDarkFg ? 'is-dark-fg' : 'is-light-fg',
+    soft: `rgba(${r}, ${g}, ${b}, 0.18)`,
+    glow: `rgba(${r}, ${g}, ${b}, 0.30)`,
+  };
+}
+
+function vnTodayStr() {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+}
+
+// ---------------------------------------------------------------------------
+// API Fetching & Period Switching
+// ---------------------------------------------------------------------------
+function buildQueryParams() {
+  const p = new URLSearchParams();
+  p.set('mode', STATE.mode);
+  if (STATE.mode === 'custom' && STATE.customStart) {
+    p.set('start', STATE.customStart);
+    p.set('end', STATE.customEnd || vnTodayStr());
+  }
+  return p.toString();
+}
+
+let _loadingToastTimer = null;
+
+async function fetchAndon(showLoadingNotice = false) {
+  if (STATE.loading) return;
+  STATE.loading = true;
+  if (_loadingToastTimer) clearTimeout(_loadingToastTimer);
+  if (showLoadingNotice) {
+    // Only show syncing toast if fetch takes >180ms (zero flash on instant cached switches!)
+    _loadingToastTimer = setTimeout(() => {
+      if (STATE.loading) showNotice(`↻ Loading ${STATE.mode.toUpperCase()} data...`, 'info');
+    }, 180);
+  }
+  try {
+    if (!IS_LOCAL_HOST && !GAS_URL && !API_BASE) {
+      throw new Error('Google Apps Script Web App URL is not set yet in docs/config.js');
+    }
+    const url = GAS_URL
+      ? `${GAS_URL}?action=andon&${buildQueryParams()}`
+      : `${API_BASE}/api/andon?${buildQueryParams()}`;
+    const res = await fetch(url, GAS_URL ? {} : { cache: 'no-store' });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || 'Failed to load Andon data');
+    STATE.payload = data;
+    STATE.fetchedAtMs = Date.now();
+    if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
+    hideNotice();
+    renderAll();
+  } catch (err) {
+    if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
+    showNotice(`Sync connection issue: ${err.message}`, 'err');
+  } finally {
+    STATE.loading = false;
+  }
+}
+
+async function triggerFetchMerge() {
+  const btn = document.getElementById('btnSyncNow');
+  if (btn) btn.classList.add('spinning');
+  showNotice(`Running Fetch & Merge for ${STATE.mode.toUpperCase()} (skipping unchanged old tasks)...`, 'info');
+  try {
+    if (!IS_LOCAL_HOST && !GAS_URL && !API_BASE) {
+      throw new Error('Google Apps Script Web App URL is not set yet in docs/config.js');
+    }
+    const res = GAS_URL
+      ? await fetch(`${GAS_URL}?action=merge&${buildQueryParams()}`)
+      : await fetch(`${API_BASE}/api/sync?${buildQueryParams()}&action=merge`, { method: 'POST' });
+    const data = await res.json();
+    const sr = data.sync_result || {};
+    if (sr.locked) {
+      showNotice(`⏳ ${sr.error || 'Another user is currently syncing. Please wait a moment.'}`, 'err');
+      return;
+    }
+    await fetchAndon(false);
+    if (sr.ok) {
+      showNotice(
+        `✓ Merged (${sr.elapsed_sec}s): ${sr.fetched_main} main + ${sr.fetched_sub} sub · ${sr.skipped_total} skipped`,
+        'ok'
+      );
+      setTimeout(() => hideNotice(), 4500);
+    }
+  } catch (err) {
+    showNotice(`Fetch & Merge failed: ${err.message}`, 'err');
+  } finally {
+    if (btn) btn.classList.remove('spinning');
+  }
+}
+
+async function triggerManualSync() {
+  return triggerFetchMerge();
+}
+
+function exportCsv() {
+  if (!GAS_URL) {
+    window.open(`${API_BASE}/api/export.csv?${buildQueryParams()}`, '_blank');
+    return;
+  }
+  const cases = STATE.payload?.cases || [];
+  if (!cases.length) {
+    showNotice('No cases in current view to export.', 'info');
+    setTimeout(() => hideNotice(), 2500);
+    return;
+  }
+  const headers = [
+    'Task ID', 'Sub-task ID', 'Client', 'Status', 'Subtask Status',
+    'Client Comment (VN)', 'APC Reply (VN)', 'Reply Time', 'Reply Bucket',
+    'QS Author', 'QS Table Time', 'QS Bucket',
+    'Photo Output', 'Output Source', 'Edit Time', 'Fix Speed/Out', 'Fix Bucket', 'Jira URL'
+  ];
+  const csvEsc = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const lines = [headers.map(csvEsc).join(',')];
+  cases.forEach(c => {
+    lines.push([
+      c.task_id, c.subtask_id, c.client_tag, c.status, c.subtask_status,
+      c.client_comment_vn, c.c_reply_vn, c.reply_fmt, c.reply_bucket,
+      c.qs_author, c.qs_fmt, c.qs_bucket,
+      c.total_output ?? '', c.output_source ?? '', c.fix_fmt, c.fix_speed_fmt, c.fix_bucket, c.jira_url
+    ].map(csvEsc).join(','));
+  });
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `andon_${STATE.mode}_${vnTodayStr()}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function setPeriodMode(mode) {
+  STATE.mode = mode;
+  document.querySelectorAll('.p-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  const cbar = document.getElementById('customBar');
+  if (mode === 'custom') {
+    cbar.style.display = 'block';
+    const today = vnTodayStr();
+    if (!document.getElementById('customStart').value) {
+      document.getElementById('customStart').value = today;
+      document.getElementById('customEnd').value = today;
+    }
+    return;
+  }
+  cbar.style.display = 'none';
+  fetchAndon(true);
+}
+
+function applyCustomRange() {
+  const s = document.getElementById('customStart').value;
+  const e = document.getElementById('customEnd').value || vnTodayStr();
+  if (!s) return;
+  STATE.mode = 'custom';
+  STATE.customStart = s;
+  STATE.customEnd = e;
+  fetchAndon(true);
+}
+
+function toggleTvMode() {
+  document.body.classList.toggle('tv-mode');
+  if (document.body.classList.contains('tv-mode')) {
+    showOverview();
+  }
+}
+
+function toggleSurfaceMode() {
+  const isSoft = document.body.classList.toggle('mode-soft');
+  const btn = document.getElementById('btnSurfaceMode');
+  if (btn) {
+    btn.textContent = isSoft ? '📄 Soft Tint' : '📄 Full Matte';
+    btn.classList.toggle('is-active', isSoft);
+  }
+}
+
+function showNotice(msg, kind = 'info') {
+  const el = document.getElementById('noticeBar');
+  el.textContent = msg;
+  const cls = kind === true || kind === 'err' ? ' err' : (kind === 'ok' ? ' ok' : '');
+  el.className = 'notice-bar' + cls;
+  el.style.display = 'block';
+}
+function hideNotice() {
+  document.getElementById('noticeBar').style.display = 'none';
+}
+
+// ---------------------------------------------------------------------------
+// Navigation: Overview <-> Details <-> Case Dossier
+// ---------------------------------------------------------------------------
+function showOverview() {
+  STATE.view = 'overview';
+  document.getElementById('viewOverview').style.display = 'block';
+  document.getElementById('viewDetails').style.display = 'none';
+  updateMobileNav();
+}
+
+function openMetricDetails(metricId, bucket = 'all') {
+  STATE.view = 'details';
+  STATE.activeMetric = metricId;
+  STATE.activeBucket = bucket;
+  STATE.expandedCases.clear(); // Always open Details in clean Collapse All single-line overview
+  document.getElementById('viewOverview').style.display = 'none';
+  document.getElementById('viewDetails').style.display = 'block';
+  renderDetails();
+  updateMobileNav();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function updateMobileNav() {
+  document.querySelectorAll('.mnav-btn').forEach(b => b.classList.remove('active'));
+  if (STATE.view === 'overview') {
+    document.getElementById('mnavOverview')?.classList.add('active');
+  } else if (STATE.activeBucket === 'warning' || STATE.activeBucket === 'ongoing') {
+    document.getElementById('mnavOngoing')?.classList.add('active');
+  } else if (STATE.activeBucket === 'over') {
+    document.getElementById('mnavBreach')?.classList.add('active');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: Header + Overview Cards (ONLY THE CARDS!)
+// ---------------------------------------------------------------------------
+function renderAll() {
+  if (!STATE.payload) return;
+  renderHeader();
+  renderOverviewCards();
+  if (STATE.view === 'details') {
+    renderDetails();
+  }
+  if (STATE.dossierCaseId) {
+    renderDossier();
+  }
+}
+
+function renderHeader() {
+  const p = STATE.payload;
+  const sync = p.sync || {};
+  const badge = document.getElementById('syncBadge');
+  const age = sync.sync_age_sec != null ? sync.sync_age_sec + Math.floor(getTickDeltaSec()) : null;
+  if (sync.error) {
+    badge.innerHTML = `<i class="sync-dot err"></i> Sync warning`;
+  } else if (age != null) {
+    badge.innerHTML = `<i class="sync-dot"></i> Live · ${age}s ago`;
+  } else {
+    badge.innerHTML = `<i class="sync-dot"></i> Live`;
+  }
+
+  // Master Andon light color = smooth gradient of the lowest (worst) compliance %
+  const pcts = (p.cards || []).map(c => Number(c.compliance_pct ?? 100));
+  const worstPct = pcts.length ? Math.min(...pcts) : 100;
+  const worstCol = pctToGradientColor(worstPct);
+  const ml = document.getElementById('masterLight');
+  ml.className = 'master-light' + (worstPct < 80 ? ' red' : '');
+  ml.style.background = worstCol.main;
+  ml.style.boxShadow = `0 0 0 4px ${worstCol.soft}, 0 0 14px ${worstCol.glow}`;
+
+  document.getElementById('periodLabel').textContent = p.period?.label || 'Today';
+  const totalCases = (p.cases || []).length;
+  document.getElementById('periodSummary').textContent =
+    `${totalCases} tracked case${totalCases === 1 ? '' : 's'} · Click any card or counter for details`;
+
+  // Update mobile nav counts
+  const card1 = (p.cards || [])[0];
+  if (card1) {
+    document.getElementById('mnavOngoingLbl').textContent = `At Risk (${card1.warning_count || 0})`;
+    document.getElementById('mnavBreachLbl').textContent = `>30m (${card1.over_count || 0})`;
+  }
+}
+
+function renderOverviewCards() {
+  const cards = STATE.payload?.cards || [];
+  const grid = document.getElementById('cardsGrid');
+
+  const cardsHtml = cards.map((card, idx) => {
+    const pct = Math.max(0, Math.min(100, Number(card.compliance_pct ?? 100)));
+    const col = pctToGradientColor(pct);
+    const isAlarm = pct < 80;
+    const isWarnCard = pct >= 80 && pct < 90;
+    const slotNum = String(idx + 1).padStart(2, '0');
+
+    // Red (<80%): fast wide glow pulse + severity wiggle | Yellow (80-89%): slower tighter amber glow pulse
+    let fxStyle = '';
+    if (isAlarm) {
+      const sev = Math.max(0, Math.min(1, (80 - pct) / 60));
+      const dur = (2.3 - sev * 1.88).toFixed(2);
+      const deg = (0.7 + sev * 1.9).toFixed(2);
+      const px  = (0.5 + sev * 1.7).toFixed(2);
+      const glowDur = (1.45 - sev * 0.83).toFixed(2);          // 1.45s down to 0.62s (fast)
+      const glowBlur = Math.round(18 + sev * 10);              // 18px to 28px (wide)
+      const glowSpread = Math.round(4 + sev * 5);              // 4px to 9px (wide)
+      fxStyle = `--wig-dur:${dur}s;--wig-deg:${deg}deg;--wig-x:${px}px;--glow-dur:${glowDur}s;--glow-blur:${glowBlur}px;--glow-spread:${glowSpread}px;`;
+    } else if (isWarnCard) {
+      const wSev = Math.max(0, Math.min(1, (90 - pct) / 10));
+      const glowDur = (2.6 - wSev * 0.75).toFixed(2);          // 2.60s down to 1.85s (slower than Red)
+      fxStyle = `--glow-dur:${glowDur}s;`;
+    }
+
+    const cardStyle = `--c-matte:${col.main};--c-border:${col.border};--c-paper-tint:${col.paperTint};--c-fg:${col.fg};${fxStyle}`;
+    const stateCls = isAlarm ? 'is-alarm' : (isWarnCard ? 'is-warn-card' : '');
+
+    const warnCount = card.warning_count ?? 0;
+
+    return `
+      <article class="metric-card ${col.fgClass} ${stateCls}" style="${cardStyle}" onclick="openMetricDetails('${esc(card.id)}', 'all')">
+        <div class="mc-top">
+          <div class="mc-title-group">
+            <span class="mc-slot">${slotNum}</span>
+            <div class="mc-title-col">
+              <h2 class="mc-title">${esc(card.title)}</h2>
+              <span class="mc-target">Target ${esc(card.target_label)}</span>
+            </div>
+          </div>
+          <span class="mc-pct-pill" title="On-time SLA rate: ${pct}%">${pct}%</span>
+        </div>
+
+        <div class="mc-mid">
+          <div class="mc-avg-val">${esc(card.avg_fmt)}</div>
+          <div class="mc-avg-sub">${esc(card.subtitle)}</div>
+        </div>
+
+        <div class="tri-tray" title="Click any colored square: Red = Over SLA · Yellow = At Risk · Green = On-Time · Blue = On-Going">
+          <div class="tri-sq sq-over ${card.over_count === 0 ? 'is-zero' : ''}"
+               title="${esc(card.over_label)} (Finished > SLA): ${card.over_count} case${card.over_count === 1 ? '' : 's'}"
+               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'over')">
+            <b>${card.over_count}</b>
+          </div>
+          <div class="tri-sq sq-warn ${warnCount > 0 ? 'has-active' : 'is-zero'}"
+               title="${esc(card.warning_label || 'At Risk')} (In-Progress — Act Now!): ${warnCount} case${warnCount === 1 ? '' : 's'}"
+               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'warning')">
+            <b>${warnCount}</b>
+          </div>
+          <div class="tri-sq sq-ok ${card.within_count === 0 ? 'is-zero' : ''}"
+               title="${esc(card.within_label)} (Finished ≤ SLA): ${card.within_count} case${card.within_count === 1 ? '' : 's'}"
+               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'within')">
+            <b>${card.within_count}</b>
+          </div>
+          <div class="tri-sq sq-wip ${card.ongoing_count === 0 ? 'is-zero' : ''}"
+               title="${esc(card.ongoing_label)} (In-Progress Safe): ${card.ongoing_count} case${card.ongoing_count === 1 ? '' : 's'}"
+               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'ongoing')">
+            <b>${card.ongoing_count}</b>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  // Keep a clean balanced 4-card row while we have 3 active metrics; auto-replaces when 4th metric is added
+  const standbyHtml = cards.length === 3
+    ? `
+      <article class="metric-card is-standby" title="Reserved slot for the next KPI you decide to track">
+        <div class="mc-top">
+          <div class="mc-title-group">
+            <span class="mc-slot">04</span>
+            <div class="mc-title-col">
+              <h2 class="mc-title">Next KPI Slot</h2>
+              <span class="mc-target">Standby</span>
+            </div>
+          </div>
+          <span class="mc-pct-pill">—</span>
+        </div>
+        <div class="mc-mid">
+          <div class="mc-avg-val">—</div>
+          <div class="mc-avg-sub">Ready for 4th metric</div>
+        </div>
+        <div class="tri-tray is-standby-tray">
+          <div class="tri-sq is-off-sq"><b>—</b></div>
+          <div class="tri-sq is-off-sq"><b>—</b></div>
+          <div class="tri-sq is-off-sq"><b>—</b></div>
+          <div class="tri-sq is-off-sq"><b>—</b></div>
+        </div>
+      </article>
+    `
+    : '';
+
+  grid.innerHTML = cardsHtml + standbyHtml;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: Details Interface
+// ---------------------------------------------------------------------------
+function getMetricBucketForCase(c, metricId) {
+  if (metricId === 'client_reply') return c.reply_bucket;
+  if (metricId === 'qs_assessment') return c.qs_bucket;
+  if (metricId === 'fixing_speed') return c.fix_bucket;
+  return 'none';
+}
+
+function renderDetails() {
+  const card = (STATE.payload?.cards || []).find(x => x.id === STATE.activeMetric) || (STATE.payload?.cards || [])[0];
+  if (!card) return;
+
+  document.getElementById('detailsTitle').textContent = card.title;
+  document.getElementById('detailsSub').textContent =
+    `Target ${card.target_label} · Average: ${card.avg_fmt} · ${STATE.payload.period?.label || ''}`;
+
+  const pills = [
+    { key: 'all', label: `All (${card.total_count})`, cls: '' },
+    { key: 'over', label: `${card.over_label} (${card.over_count})`, cls: 'b-over' },
+    { key: 'warning', label: `⚠️ ${card.warning_label || 'At Risk'} (${card.warning_count || 0})`, cls: 'b-warn' },
+    { key: 'within', label: `${card.within_label} (${card.within_count})`, cls: 'b-within' },
+    { key: 'ongoing', label: `${card.ongoing_label} (${card.ongoing_count})`, cls: 'b-ongoing' },
+  ];
+  if (card.id === 'client_reply') {
+    pills.push({
+      key: 'no_reply_closed',
+      label: `📋 Closed · No Reply (${card.no_reply_count || 0})`,
+      cls: 'b-muted',
+    });
+  }
+  document.getElementById('bucketPills').innerHTML = pills.map(p => `
+    <button class="b-pill ${p.cls} ${STATE.activeBucket === p.key ? 'active' : ''}"
+            onclick="STATE.activeBucket='${p.key}'; renderDetails(); updateMobileNav();">
+      ${esc(p.label)}
+    </button>
+  `).join('');
+
+  renderDetailsList();
+}
+
+/**
+ * Exact Jira Rich Comment Formatter (matches report_generator.py + Jira visual structure):
+ *   - Converts Markdown tables (| ... |) into styled .comment-assessment-table HTML tables
+ *   - Converts [Title](URL) & bare URLs into Dropbox / Jira / Web link pills
+ *   - Preserves **bold**, <br> inside table cells, @mentions as purple chips, and [Attached Image: ...] badges
+ *   - Works identically whether a QS comment HAS an Assessment Steps table OR is plain structured Jira text!
+ */
+function formatRichJiraBody(body) {
+  if (!body) return '';
+  const holders = [];
+  const hold = (htmlStr) => {
+    const idx = holders.length;
+    holders.push(htmlStr);
+    return `___PH_${idx}___`;
+  };
+
+  const makeLinkPill = (url, title) => {
+    const uLow = url.toLowerCase();
+    const isDb = uLow.includes('dropbox.com');
+    const isJira = uLow.includes('jira');
+    const cls = isDb ? 'dropbox-pill' : (isJira ? 'jira-pill' : 'web-pill');
+    const ico = isDb ? '📦' : (isJira ? '🎫' : '🔗');
+    const lbl = title || (isDb ? 'Dropbox Link' : (isJira ? 'Jira Link' : (url.length > 36 ? url.slice(0, 36) + '…' : url)));
+    return hold(`<a href="${esc(url)}" target="_blank" rel="noopener" class="comment-link-pill ${cls}" onclick="event.stopPropagation()">${ico} ${esc(lbl)} ↗</a>`);
+  };
+
+  // 1. Markdown links [Title](URL)
+  let text = String(body).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => makeLinkPill(u.trim(), t.trim()));
+
+  // 2. [Attached Image: filename]
+  text = text.replace(/\[Attached Image:\s*([^\]]+)\]/g, (_, fn) => hold(`<span class="img-att-pill">📎 ${esc(fn.trim())}</span>`));
+
+  // 3. Remaining bare URLs
+  text = text.replace(/(https?:\/\/[^\s<>"')]+)/g, (u) => makeLinkPill(u.trim(), ''));
+
+  // 4. Markdown tables (including Jira Assessment Steps tables & any other ADF table)
+  text = text.replace(/(?:^[ \t]*\|[^\n]+\|[ \t]*(?:\r?\n|$)){2,}/gm, (rawTbl) => {
+    const lines = rawTbl.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (lines.length < 2) return rawTbl;
+    const splitRow = (ln) => ln.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+    const headers = splitRow(lines[0]);
+    const isSep = /^\|[\s\-:|]+\|$/.test(lines[1]);
+    const dataLines = isSep ? lines.slice(2) : lines.slice(1);
+
+    const fmtCell = (rawCell) => {
+      // Allow <br> inside table cells (emitted by parse_adf) while safely escaping everything else
+      let c = rawCell.replace(/<br\s*\/?>/gi, '\n').replace(/&#124;/g, '|');
+      c = esc(c);
+      c = c.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      c = c.replace(/\n/g, '<br>');
+      return c;
+    };
+
+    const headHtml = headers.map(h => `<th>${fmtCell(h)}</th>`).join('');
+    const bodyHtml = dataLines.map(ln => {
+      const cells = splitRow(ln);
+      while (cells.length < headers.length) cells.push('');
+      return '<tr>' + cells.slice(0, headers.length).map(c => `<td>${fmtCell(c)}</td>`).join('') + '</tr>';
+    }).join('');
+
+    return hold(`<div class="comment-table-wrapper"><table class="comment-assessment-table"><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`);
+  });
+
+  // 5. Escape all remaining plain text safely
+  text = esc(text);
+
+  // 6. Render **bold** marks from Jira ADF
+  text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+  // 7. Highlight @mentions (e.g. @Wa- ... or @C - ...) as clean readable chips
+  text = text.replace(/(@[A-Za-z0-9][A-Za-z0-9._\-\s()/*]{1,42}?)(?=\s{2,}|<br>|\n|,|$)/g, '<span class="mention-chip">$1</span>');
+
+  // 8. Bold common Jira structured labels at start of lines (My assessment:, Deviation:, ET:, Labels:, Action:)
+  text = text.replace(/(^|\n)(\s*(?:My assessment|Assessment|Deviation|Borderline|Amendment|Action|Communication|Quantity|Estimated fixing time|ET|Labels?|Comment|Client’s comment|Client's comment|Note to COO|Dear\b[^:\n]*):)/gi, '$1<strong>$2</strong>');
+
+  // 9. Line breaks
+  text = text.replace(/\n/g, '<br>');
+
+  // 10. Restore placeholders (2 passes so link pills inside table cells resolve too)
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < holders.length; i++) {
+      text = text.split(`___PH_${i}___`).join(holders[i]);
+    }
+  }
+  return `<div class="jira-rich-body">${text}</div>`;
+}
+
+function toggleDetailRow(caseId) {
+  if (STATE.expandedCases.has(caseId)) STATE.expandedCases.delete(caseId);
+  else STATE.expandedCases.add(caseId);
+  renderDetailsList();
+}
+
+function expandAllDetailRows() {
+  getFilteredCases().forEach(c => STATE.expandedCases.add(c.case_id));
+  renderDetailsList();
+}
+
+function collapseAllDetailRows() {
+  STATE.expandedCases.clear();
+  renderDetailsList();
+}
+
+function shortVnStamp(ts) {
+  // '2026-12-12 14:38:22' -> '12-12 14:38'
+  if (!ts) return '—';
+  const s = String(ts).trim();
+  return s.length >= 16 ? s.slice(5, 16) : s;
+}
+
+function getFilteredCases() {
+  const cases = STATE.payload?.cases || [];
+  const q = (document.getElementById('detailSearch')?.value || '').trim().toLowerCase();
+  const metric = STATE.activeMetric;
+  const bucket = STATE.activeBucket;
+
+  const filtered = cases.filter(c => {
+    const b = getMetricBucketForCase(c, metric);
+    if (b === 'none') return false;
+    if (bucket === 'all' && b === 'no_reply_closed') return false;
+    if (bucket !== 'all' && b !== bucket) return false;
+    if (q) {
+      const hay = `${c.task_id} ${c.subtask_id} ${c.client_tag} ${c.client_comment_snippet} ${c.qs_author} ${c.assessment_points}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    const ba = getMetricBucketForCase(a, metric);
+    const bb = getMetricBucketForCase(b, metric);
+    // Yellow (warning — take action NOW!) always sorted first, then ongoing, over, within
+    const rank = { warning: 0, ongoing: 1, over: 2, within: 3 };
+    if ((rank[ba] ?? 9) !== (rank[bb] ?? 9)) return (rank[ba] ?? 9) - (rank[bb] ?? 9);
+    return (b.client_comment_utc || '').localeCompare(a.client_comment_utc || '');
+  });
+  return filtered;
+}
+
+function renderClientReplyCard(c, lv, isCollapsed, idx) {
+  const isNoReplyClosed = c.reply_bucket === 'no_reply_closed';
+  const isLive = !c.c_reply_done && !isNoReplyClosed && c.reply_bucket !== 'none';
+  const rLag = isNoReplyClosed ? 'lag-gray'
+             : c.reply_bucket === 'over' ? 'lag-red'
+             : c.reply_bucket === 'warning' ? 'lag-amber'
+             : c.reply_bucket === 'ongoing' ? 'lag-blue' : 'lag-green';
+  const sev = isNoReplyClosed ? 'sev-gray'
+            : c.reply_bucket === 'over' ? 'sev-red'
+            : c.reply_bucket === 'warning' ? 'sev-amber'
+            : c.reply_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
+  const badgePrefix = c.reply_bucket === 'warning' ? '⚠️ At Risk' : (isLive && c.reply_bucket === 'over' ? '🔴 Open >30m' : '&lt;30m');
+
+  const clientHtml = (c.client_comments || []).length
+    ? c.client_comments.map((cc, idx) => `
+        <div class="client-msg-card">
+          <div class="author-banner">
+            <span class="author-name">👤 ${esc(cc.author)}${c.client_comments.length > 1 ? ` · #${idx + 1}` : ''}</span>
+            <span class="author-time">🇳🇴 ${esc(cc.created_oslo)} · 🇻🇳 ${esc(cc.created_vn)}</span>
+          </div>
+          ${formatRichJiraBody(cc.body)}
+        </div>`).join('')
+    : `<div class="client-msg-card">${formatRichJiraBody(c.client_comment_snippet || '—')}</div>`;
+
+  const replyHtml = c.c_reply_done
+    ? `<div class="apc-reply-card" style="margin-top:0;">
+         <div class="author-banner" style="border-bottom-color:#bbf7d0;">
+           <span class="author-name" style="color:var(--green);">✉️ ${esc(c.c_reply_author)}</span>
+           <span class="author-time">🇳🇴 ${esc(c.c_reply_oslo)} · 🇻🇳 ${esc(c.c_reply_vn)}</span>
+         </div>
+         ${formatRichJiraBody(c.c_reply_body)}
+       </div>`
+    : isNoReplyClosed
+      ? `<div class="apc-reply-card" style="margin-top:0;background:#f5f3ec;border-color:#d5d0c5;border-left-color:#78716c;">
+           <strong style="color:#44403c;font-size:13.5px;">📋 Closed Without COO Reply (Excluded from SLA)</strong>
+           <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
+             Task Status: <b>${esc(c.status)}</b> · Client Comment: <b>🇻🇳 ${esc(c.client_comment_vn)}</b><br>
+             Recorded here for volume tracking so you can review and decide later if these increase.
+           </div>
+         </div>`
+      : `<div class="apc-reply-card waiting" style="margin-top:0;">
+         <strong style="color:var(--amber);font-size:13.5px;">⏳ Waiting for APC Reply to Client</strong>
+         <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
+           Client Comment Time: <b>🇳🇴 ${esc(c.client_comment_oslo)} · 🇻🇳 ${esc(c.client_comment_vn)}</b><br>
+           Live Elapsed: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="reply">${fmtSec(lv.replySec)}</b> (SOP Target &lt; 30m)
+         </div>
+       </div>`;
+
+  const rightPillHtml = isNoReplyClosed
+    ? `<span class="lag-pill lag-gray">Closed · No Reply</span>`
+    : `<span class="lag-pill ${rLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="reply">${fmtSec(lv.replySec)}</b>${isLive ? ' ⏱' : ''}</span>`;
+
+  return `
+    <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}')">
+        <div class="cdc-head-left">
+          <span class="cdc-idx-badge">#${idx}</span>
+          <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task ${esc(c.task_id)} in Jira">📋 ${esc(c.task_id)} ↗</a>
+          <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
+          <span class="cdc-inline-time" title="Client Comment (VN): ${esc(c.client_comment_vn || '—')}${c.c_reply_done ? ' → Reply (VN): ' + esc(c.c_reply_vn) : ''}">🇻🇳 ${esc(shortVnStamp(c.client_comment_vn))}${c.c_reply_done ? ` → ${esc(shortVnStamp(c.c_reply_vn))}` : (isNoReplyClosed ? ` · ${esc(c.status)}` : ' → waiting')}</span>
+          <span class="cdc-inline-snip" title="${esc(c.client_comment_snippet || '')}">${esc(c.client_comment_snippet || '')}</span>
+        </div>
+        <div class="cdc-head-right">
+          ${rightPillHtml}
+          <button class="row-btn" onclick="event.stopPropagation(); openDossier('${esc(c.case_id)}')" title="View all comments">💬 ${(c.all_comments || []).length}</button>
+          <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}')">${isCollapsed ? '▼' : '▲'}</button>
+        </div>
+      </div>
+
+      ${isCollapsed ? '' : `
+      <div class="cdc-body">
+        <div class="cdc-grid" style="grid-template-columns: 1fr 1fr;">
+          <div class="cdc-pane">
+            <div class="cdc-pane-bar client-bar">
+              <div class="cdc-pane-title">
+                <span>👤 Client Comment</span>
+                <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>
+              </div>
+              <span class="author-time">🇳🇴 ${esc(c.client_comment_oslo || '—')}</span>
+            </div>
+            <div class="cdc-pane-content">${clientHtml}</div>
+          </div>
+
+          <div class="cdc-pane">
+            <div class="cdc-pane-bar qs-bar">
+              <div class="cdc-pane-title"><span>✉️ APC Reply to Client</span></div>
+              <span class="author-time">${c.c_reply_done ? '🇳🇴 ' + esc(c.c_reply_oslo) : 'Waiting...'}</span>
+            </div>
+            <div class="cdc-pane-content">${replyHtml}</div>
+          </div>
+        </div>
+      </div>`}
+    </article>
+  `;
+}
+
+function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
+  const isLive = !c.qs_done && c.qs_bucket !== 'none';
+  const qLag = c.qs_bucket === 'over' ? 'lag-red'
+             : c.qs_bucket === 'warning' ? 'lag-amber'
+             : c.qs_bucket === 'ongoing' ? 'lag-blue' : 'lag-green';
+  const sev = c.qs_bucket === 'over' ? 'sev-red'
+            : c.qs_bucket === 'warning' ? 'sev-amber'
+            : c.qs_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
+  const badgePrefix = c.qs_bucket === 'warning' ? '⚠️ At Risk' : (isLive && c.qs_bucket === 'over' ? '🔴 Wait >10m' : (c.qs_bucket === 'ongoing' ? 'Wait' : '&lt;10m'));
+
+  const subLink = c.subtask_url
+    ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
+    : `<span class="lag-pill lag-gray">Main Task</span>`;
+
+  const clientHtml = (c.client_comments || []).length
+    ? c.client_comments.map((cc, idx) => `
+        <div class="client-msg-card">
+          <div class="author-banner">
+            <span class="author-name">👤 ${esc(cc.author)}${c.client_comments.length > 1 ? ` · #${idx + 1}` : ''}</span>
+            <span class="author-time">🇳🇴 ${esc(cc.created_oslo)} · 🇻🇳 ${esc(cc.created_vn)}</span>
+          </div>
+          ${formatRichJiraBody(cc.body)}
+        </div>`).join('')
+    : `<div class="client-msg-card">${formatRichJiraBody(c.client_comment_snippet || '—')}</div>`;
+
+  const qt = c.qs_table;
+  const qsBodyHtml = c.qs_raw_body
+    ? `<div class="author-banner">
+         <span class="author-name">🛡️ ${esc(c.qs_author || 'QS Operator')}</span>
+         <span class="author-time">🇳🇴 ${esc(c.qs_oslo)} · 🇻🇳 ${esc(c.qs_vn)}</span>
+       </div>
+       ${formatRichJiraBody(c.qs_raw_body)}`
+    : `<div class="qs-pending-banner">
+         ⏳ Waiting for QS Assessment in ${esc(c.subtask_id !== '—' ? c.subtask_id : c.task_id)} — Live: <span class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</span> (SOP Target &lt; 10m)
+       </div>`;
+
+  return `
+    <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}')">
+        <div class="cdc-head-left">
+          <span class="cdc-idx-badge">#${idx}</span>
+          <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
+          ${subLink}
+          <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
+          <span class="cdc-inline-time" title="Comment (VN): ${esc(c.client_comment_vn || '—')}${c.qs_done ? ' → QS (VN): ' + esc(c.qs_vn) : ''}">🇻🇳 ${esc(shortVnStamp(c.client_comment_vn))}${c.qs_done ? ` → ${esc(shortVnStamp(c.qs_vn))}` : ' → waiting'}</span>
+          <span class="cdc-inline-snip" title="${esc(c.qs_author || '')}">${esc(c.qs_author || '')}</span>
+        </div>
+        <div class="cdc-head-right">
+          <span class="lag-pill ${qLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</b>${isLive ? ' ⏱' : ''}</span>
+          <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}')">${isCollapsed ? '▼' : '▲'}</button>
+        </div>
+      </div>
+
+      ${isCollapsed ? '' : `
+      <div class="cdc-body">
+        <div class="cdc-grid">
+          <div class="cdc-pane">
+            <div class="cdc-pane-bar client-bar">
+              <div class="cdc-pane-title">
+                <span>👤 Client Comment (Start)</span>
+                <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>
+              </div>
+              <span class="author-time">🇳🇴 ${esc(c.client_comment_oslo || '—')}</span>
+            </div>
+            <div class="cdc-pane-content">${clientHtml}</div>
+          </div>
+
+          <div class="cdc-pane">
+            <div class="cdc-pane-bar qs-bar">
+              <div class="cdc-pane-title">
+                <span>🛡️ QS Assessment Table</span>
+                ${subLink}
+                ${qt && qt.has_time ? `<span class="lag-pill ${qLag}">Total Time-spent: ${esc(qt.total_log_fmt)}</span>` : ''}
+              </div>
+              <span class="author-time">${c.qs_done ? '🇳🇴 ' + esc(c.qs_oslo) : 'Waiting...'}</span>
+            </div>
+            <div class="cdc-pane-content">${qsBodyHtml}</div>
+          </div>
+        </div>
+      </div>`}
+    </article>
+  `;
+}
+
+function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
+  const isLive = !c.fix_done && c.fix_bucket !== 'none';
+  const fLag = c.fix_bucket === 'over' ? 'lag-red'
+             : c.fix_bucket === 'warning' ? 'lag-amber'
+             : c.fix_bucket === 'ongoing' ? 'lag-blue' : 'lag-green';
+  const sev = c.fix_bucket === 'over' ? 'sev-red'
+            : c.fix_bucket === 'warning' ? 'sev-amber'
+            : c.fix_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
+  const outLabel = c.total_output != null ? `${c.total_output}${c.output_source === 'qs_est' ? ' (QS est)' : ''}` : '—';
+  const badgePrefix = c.fix_bucket === 'warning' ? '⚠️ At Risk' : (isLive && c.fix_bucket === 'over' ? '🔴 Open >7m/o' : '&lt;7m/o');
+
+  const subLink = c.subtask_url
+    ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
+    : `<span class="lag-pill lag-gray">${esc(c.subtask_id)}</span>`;
+
+  const qt = c.qs_table;
+  const qsRefHtml = c.qs_raw_body
+    ? `<div class="cdc-pane" style="margin-top:12px;">
+         <div class="cdc-pane-bar qs-bar">
+           <div class="cdc-pane-title">
+             <span>🛡️ QS Assessment Table (Quantity / ET / Scope)</span>
+             ${subLink}
+             ${qt && qt.et ? `<span class="lag-pill lag-blue">ET: ${esc(qt.et)}</span>` : ''}
+           </div>
+           <span class="author-time">${esc(c.qs_author || '')} · 🇳🇴 ${esc(c.qs_oslo || '—')}</span>
+         </div>
+         <div class="cdc-pane-content">${formatRichJiraBody(c.qs_raw_body)}</div>
+       </div>`
+    : '';
+
+  return `
+    <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}')">
+        <div class="cdc-head-left">
+          <span class="cdc-idx-badge">#${idx}</span>
+          ${subLink}
+          <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
+          <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
+          <span class="lag-pill lag-gray">${esc(c.subtask_status)}</span>
+          <span class="cdc-inline-time" title="QS (VN): ${esc(c.qs_vn || '—')} → Close (VN): ${esc(c.subtask_resolved_vn || 'Editing')}">🇻🇳 ${esc(shortVnStamp(c.qs_vn))} → ${c.fix_done ? esc(shortVnStamp(c.subtask_resolved_vn)) : 'editing'}</span>
+          <span class="cdc-inline-meta">Out: <b>${esc(outLabel)}</b> · Edit: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix_raw">${fmtSec(lv.fixSec)}</b></span>
+        </div>
+        <div class="cdc-head-right">
+          <span class="lag-pill ${fLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix">${lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : (isLive ? fmtSec(lv.fixSec) : '—')}</b>${isLive ? ' ⏱' : ''}</span>
+          <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}')">${isCollapsed ? '▼' : '▲'}</button>
+        </div>
+      </div>
+
+      ${isCollapsed ? '' : `
+      <div class="cdc-body">
+        <div class="cdc-speed-bar" style="margin-top:0;padding-top:0;border-top:none;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">
+          <div class="ci-metric"><small>QS Complete Time (VN)</small><b style="font-size:12px">${esc(c.qs_vn || '—')}</b></div>
+          <div class="ci-metric"><small>Sub-task Close Time (VN)</small><b style="font-size:12px">${c.fix_done ? esc(c.subtask_resolved_vn || c.subtask_resolved_oslo) : 'Editing now...'}</b></div>
+          <div class="ci-metric"><small>Total Editing Time</small><b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix_raw">${fmtSec(lv.fixSec)}</b></div>
+          <div class="ci-metric"><small>${c.output_source === 'qs_est' ? 'Est. Photo Output (QS)' : 'Photo Output (Jira)'}</small><b>${esc(outLabel)}</b></div>
+          <div class="ci-metric"><small>Speed / Output (&lt;7m)</small><b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix" style="color:${c.fix_bucket==='over'?'var(--red)':(c.fix_bucket==='warning'?'var(--amber)':'var(--green)')}">${lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : '—'}</b></div>
+        </div>
+        ${qsRefHtml}
+      </div>`}
+    </article>
+  `;
+}
+
+function renderDetailsList() {
+  const filtered = getFilteredCases();
+  const container = document.getElementById('casesGrid');
+
+  if (!filtered.length) {
+    container.innerHTML = `<div class="empty-state">No matching cases in this bucket for ${esc(STATE.payload?.period?.label || 'this period')}.</div>`;
+    return;
+  }
+
+  const metric = STATE.activeMetric;
+  container.innerHTML = filtered.map((c, i) => {
+    const lv = liveCaseSeconds(c);
+    const isCollapsed = !STATE.expandedCases.has(c.case_id);
+    const idx = i + 1;
+    if (metric === 'client_reply') return renderClientReplyCard(c, lv, isCollapsed, idx);
+    if (metric === 'qs_assessment') return renderQsAssessmentCard(c, lv, isCollapsed, idx);
+    if (metric === 'fixing_speed') return renderFixingSpeedCard(c, lv, isCollapsed, idx);
+    return renderClientReplyCard(c, lv, isCollapsed, idx);
+  }).join('');
+}
+
+function updateLiveTimersInDom() {
+  if (!STATE.payload) return;
+  const map = new Map((STATE.payload.cases || []).map(c => [c.case_id, c]));
+  document.querySelectorAll('.live-timer').forEach(el => {
+    const c = map.get(el.dataset.cid);
+    if (!c) return;
+    const lv = liveCaseSeconds(c);
+    const k = el.dataset.kind;
+    if (k === 'reply' && !c.c_reply_done && c.reply_bucket !== 'none' && c.reply_bucket !== 'no_reply_closed') el.textContent = fmtSec(lv.replySec);
+    else if (k === 'qs' && !c.qs_done && c.qs_bucket !== 'none') el.textContent = fmtSec(lv.qsSec);
+    else if (k === 'fix' && !c.fix_done && c.fix_bucket !== 'none') el.textContent = lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : fmtSec(lv.fixSec);
+    else if (k === 'fix_raw' && !c.fix_done && c.fix_bucket !== 'none') el.textContent = fmtSec(lv.fixSec);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: Case Dossier Bottom-Sheet / Modal
+// ---------------------------------------------------------------------------
+function openDossier(caseId) {
+  STATE.dossierCaseId = caseId;
+  STATE.dossierTab = 'qs';
+  document.getElementById('sheetBackdrop').classList.add('open');
+  renderDossier();
+}
+
+function closeDossier() {
+  STATE.dossierCaseId = null;
+  document.getElementById('sheetBackdrop').classList.remove('open');
+}
+
+function copyVal(text, btn) {
+  navigator.clipboard?.writeText(text);
+  const old = btn.textContent;
+  btn.textContent = '✓ Copied';
+  setTimeout(() => { btn.textContent = old; }, 1200);
+}
+
+function renderDossier() {
+  const c = (STATE.payload?.cases || []).find(x => x.case_id === STATE.dossierCaseId);
+  if (!c) return;
+  const lv = liveCaseSeconds(c);
+
+  const msCls = (bucket, sec, limit) => {
+    if (bucket === 'over' || (bucket === 'ongoing' && sec > limit)) return 'bad';
+    if (bucket === 'ongoing') return 'warn';
+    if (bucket === 'within') return 'ok';
+    return '';
+  };
+
+  let tabBody = '';
+  if (STATE.dossierTab === 'qs') {
+    const clientTexts = (c.client_comments || []).map((cc, idx) =>
+      `<div class="quote-block" style="margin-bottom:8px;"><b>#${idx + 1} · ${esc(cc.author)}</b> (${esc(cc.created_oslo)} Oslo)<br>${esc(cc.body)}</div>`
+    ).join('') || `<div class="quote-block">${esc(c.client_comment_snippet || '—')}</div>`;
+
+    const cReplyHtml = c.c_reply_done
+      ? `<div class="quote-block" style="border-left-color:var(--green)"><b>${esc(c.c_reply_author)}</b> (${esc(c.c_reply_oslo)} Oslo)<br>${esc(c.c_reply_body)}</div>`
+      : `<div class="quote-block" style="border-left-color:var(--amber);color:#92400e">⏳ Waiting for Coordinator (C-) public reply to client... (${fmtSec(lv.replySec)} elapsed)</div>`;
+
+    const qt = c.qs_table;
+    const qsHtml = c.qs_raw_body
+      ? `<div class="author-banner">
+           <span class="author-name">🛡️ ${esc(c.qs_author)} · Source: ${esc(c.qs_source)}</span>
+           <span class="author-time">${qt && qt.has_time ? '⏱️ Self-Log: ' + esc(qt.total_log_fmt) : esc(c.qs_oslo)}</span>
+         </div>
+         ${formatRichJiraBody(c.qs_raw_body)}`
+      : `<div class="qs-pending-banner">⏳ No QS Assessment Table posted yet (${fmtSec(lv.qsSec)} elapsed — Target &lt; 10m).</div>`;
+
+    const pathsHtml = (c.input_path || c.output_path) ? `
+      <div class="sh-section">
+        <h4>📂 Storage Folders</h4>
+        ${c.input_path ? `<div class="path-line"><span>IN: ${esc(c.input_path)}</span><button class="copy-btn" onclick="copyVal(${JSON.stringify(c.input_path)}, this)">Copy</button></div>` : ''}
+        ${c.output_path ? `<div class="path-line"><span>OUT: ${esc(c.output_path)}</span><button class="copy-btn" onclick="copyVal(${JSON.stringify(c.output_path)}, this)">Copy</button></div>` : ''}
+      </div>` : '';
+
+    tabBody = `
+      <div class="sh-section"><h4>👤 Client Comment(s)</h4>${clientTexts}</div>
+      <div class="sh-section"><h4>✉️ Coordinator Public Reply to Client</h4>${cReplyHtml}</div>
+      <div class="sh-section"><h4>🛡️ QS Assessment Table (${esc(c.qs_source || c.subtask_id)})</h4>${qsHtml}</div>
+      <div class="sh-section">
+        <h4>🚀 Subtask Fixing Speed</h4>
+        <div class="ci-tri">
+          <div class="ci-metric"><small>Total Output</small><b>${c.total_output != null ? c.total_output : '—'}</b></div>
+          <div class="ci-metric"><small>Editing Time</small><b>${fmtSec(lv.fixSec)}</b></div>
+          <div class="ci-metric"><small>Speed / Output</small><b>${lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : '—'}</b></div>
+        </div>
+      </div>
+      ${pathsHtml}
+    `;
+  } else if (STATE.dossierTab === 'comments') {
+    const cmts = c.all_comments || [];
+    tabBody = `<div class="sh-section"><h4>💬 All Main Task Comments (${cmts.length})</h4>` + (
+      cmts.length ? cmts.map(m => `
+        <div class="client-msg-card" style="margin-bottom:10px;">
+          <div class="author-banner">
+            <span class="author-name">[${esc(m.category_label)}] ${esc(m.author)}</span>
+            <span class="author-time">🇳🇴 ${esc(m.created_oslo)} · 🇻🇳 ${esc(m.created_vn)}</span>
+          </div>
+          ${formatRichJiraBody(m.body)}
+        </div>`).join('') : '<div style="color:var(--muted)">No comments recorded.</div>'
+    ) + `</div>`;
+  } else {
+    const hist = c.history || [];
+    tabBody = `<div class="sh-section"><h4>📜 Jira Changelog History (${hist.length})</h4>` + (
+      hist.length ? `<div class="qs-tbl-wrap"><table class="qs-tbl"><thead><tr><th>Time (Oslo)</th><th>Author</th><th>Field</th><th>From → To</th></tr></thead><tbody>` +
+        hist.map(h => `<tr><td style="font-family:var(--mono);white-space:nowrap">${esc(h.at_oslo)}</td><td>${esc(h.author)}</td><td><b>${esc(h.field)}</b></td><td>${esc(h.from)} → <b>${esc(h.to)}</b></td></tr>`).join('') +
+        `</tbody></table></div>` : '<div style="color:var(--muted)">No history rows captured.</div>'
+    ) + `</div>`;
+  }
+
+  document.getElementById('sheetContent').innerHTML = `
+    <div class="sheet-handle"></div>
+    <div class="sh-top">
+      <div>
+        <div class="sh-links">
+          <a class="jira-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener">${esc(c.task_id)} ↗</a>
+          ${c.subtask_url ? `<a class="jira-link" style="font-size:14px;color:var(--text-2)" href="${esc(c.subtask_url)}" target="_blank" rel="noopener">↳ ${esc(c.subtask_id)} ↗</a>` : ''}
+          <span class="ci-badge cb-blue">${esc(c.client_tag)}</span>
+          <span class="ci-badge" style="background:var(--gray-soft);color:var(--text-2)">${esc(c.status)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(c.summary)}</div>
+      </div>
+      <button class="impala-btn impala-sm" style="width:116px;" onclick="closeDossier()" title="Close dossier">
+        <span class="text">Close</span>
+        <span class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M24 20.188l-8.315-8.209 8.2-8.282-3.697-3.697-8.212 8.318-8.31-8.203-3.666 3.666 8.321 8.24-8.206 8.313 3.666 3.666 8.237-8.318 8.285 8.203z"/></svg></span>
+      </button>
+    </div>
+
+    <div class="milestones">
+      <div class="ms-box ok">
+        <div class="ms-lbl">1. Client Comment</div>
+        <div class="ms-time">🇳🇴 ${esc(c.client_comment_oslo || '—')}</div>
+        <div class="ms-val" style="color:var(--blue)">Logged ✓</div>
+      </div>
+      <div class="ms-box ${msCls(c.qs_bucket, lv.qsSec, 600)}">
+        <div class="ms-lbl">2. QS Table (&lt;10m)</div>
+        <div class="ms-time">${c.qs_done ? '🇳🇴 ' + esc(c.qs_oslo) : 'Waiting...'}</div>
+        <div class="ms-val">${c.qs_bucket === 'none' ? '—' : fmtSec(lv.qsSec)}</div>
+      </div>
+      <div class="ms-box ${msCls(c.reply_bucket, lv.replySec, 1800)}">
+        <div class="ms-lbl">3. C- Reply (&lt;30m)</div>
+        <div class="ms-time">${c.c_reply_done ? '🇳🇴 ' + esc(c.c_reply_oslo) : 'Waiting...'}</div>
+        <div class="ms-val">${c.reply_bucket === 'none' ? '—' : fmtSec(lv.replySec)}</div>
+      </div>
+      <div class="ms-box ${msCls(c.fix_bucket, lv.fixSpeedSec, 420)}">
+        <div class="ms-lbl">4. Fix (&lt;7m/o)</div>
+        <div class="ms-time">${c.fix_done ? 'Closed ' + esc(c.subtask_resolved_oslo) : (c.fix_bucket === 'ongoing' ? 'Editing...' : 'Not started')}</div>
+        <div class="ms-val">${lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : fmtSec(lv.fixSec)}</div>
+      </div>
+    </div>
+
+    <div class="sh-tabs">
+      <button class="sh-tab ${STATE.dossierTab === 'qs' ? 'active' : ''}" onclick="STATE.dossierTab='qs'; renderDossier();">🛡️ Overview &amp; QS Table</button>
+      <button class="sh-tab ${STATE.dossierTab === 'comments' ? 'active' : ''}" onclick="STATE.dossierTab='comments'; renderDossier();">💬 All Comments (${(c.all_comments || []).length})</button>
+      <button class="sh-tab ${STATE.dossierTab === 'history' ? 'active' : ''}" onclick="STATE.dossierTab='history'; renderDossier();">📜 Changelog (${(c.history || []).length})</button>
+    </div>
+
+    ${tabBody}
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// Clocks, 1-Second Live Tick & 20-Second Auto-Poll
+// ---------------------------------------------------------------------------
+function updateClocks() {
+  const now = new Date();
+  const oslo = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Oslo', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(now);
+  const vn = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(now);
+  document.getElementById('dualClocks').textContent = `🇻🇳 ${vn}  |  🇳🇴 ${oslo}`;
+}
+
+setInterval(() => {
+  updateClocks();
+  if (STATE.payload) {
+    renderHeader();
+    if (STATE.view === 'details') updateLiveTimersInDom();
+    if (STATE.dossierCaseId) renderDossier();
+  }
+}, 1000);
+
+// Poll backend every 20 seconds so live 2-minute Jira delta sync flows straight into the UI
+setInterval(() => {
+  fetchAndon(false);
+}, 20000);
+
+updateClocks();
+fetchAndon(true);
