@@ -764,6 +764,12 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   border-color: var(--sq-over-bd);
   color: var(--sq-over-fg);
 }
+.quota-pill.q-critical {
+  background: #dc2626;
+  border-color: #991b1b;
+  color: #ffffff;
+  box-shadow: 0 3px 12px rgba(220, 38, 38, 0.45);
+}
 .theme-ref-link {
   color: var(--text-2);
   text-decoration: none;
