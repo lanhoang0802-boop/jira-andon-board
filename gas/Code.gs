@@ -24,7 +24,14 @@ var DEFAULT_SPREADSHEET_ID = '1YMMCCF4CUniIRaE_1fO5x8zHI3heoX6EbMF6WYRpLOM';
 var SHEET_ISSUES = 'Andon_Issues';
 var SHEET_RECENT = 'Andon_Recent'; // Hot 3-day window for instant Daily loads (no 1800-row scan!)
 var SHEET_META = 'Andon_Meta';
-var RECENT_WINDOW_DAYS = 4;        // 3+ full days buffer across VN/Oslo timezones
+var SHEET_QUOTA_LOG = 'Andon_Quota_Log'; // Daily trigger runtime usage log (tracks 90 min/day consumer cap)
+var RECENT_WINDOW_DAYS = 4;              // 3+ full days buffer across VN/Oslo timezones
+var DELTA_LOOKBACK_MIN = 6;              // 6-minute Jira lookback on 2.5-minute staggered sync
+var QUOTA_DAILY_LIMIT_SEC = 5400;        // 90 minutes/day Google Apps Script consumer trigger cap
+var QUOTA_LOG_HEADERS = [
+  'date_vn', 'trigger_runs', 'used_sec', 'used_min', 'remaining_min',
+  'pct_used', 'main_updated', 'sub_updated', 'last_run_sec', 'last_run_vn'
+];
 
 var FIELD_CLIENT_TAG = 'customfield_10602';
 var FIELD_ASSESSMENT = 'customfield_14300';
@@ -67,7 +74,8 @@ function doGet(e) {
         ok: true,
         status: meta.last_sync_status || 'Ready',
         last_sync_utc: meta.last_sync_utc || null,
-        error: meta.last_error || null
+        error: meta.last_error || null,
+        quota: readTodayQuotaSummary_(meta)
       });
     }
 
@@ -82,7 +90,7 @@ function doGet(e) {
 
     if (action === 'delta') {
       var resD = withSyncLock_(function() {
-        return syncRecentDelta_(5);
+        return syncRecentDelta_(DELTA_LOOKBACK_MIN);
       });
       return jsonOut_({ ok: true, sync_result: resD });
     }
@@ -107,37 +115,86 @@ function jsonOut_(obj) {
 }
 
 // ============================================================================
-// ONE-CLICK SETUP & BACKGROUND SCHEDULED TRIGGERS (Run inside Apps Script UI)
+// ONE-CLICK SETUP & 2.5-MIN STAGGERED AUTO-SYNC (6m LOOKBACK) + QUOTA LOGGING
 // ============================================================================
 function setupAutoSyncTrigger() {
-  // Remove existing triggers for scheduledDeltaSync to avoid duplicates
+  // Remove any old delta sync triggers cleanly to prevent duplicates
+  var managed = {
+    scheduledDeltaSync: true,
+    scheduledDeltaSyncA: true,
+    scheduledDeltaSyncB: true,
+    installStaggeredTriggerB: true
+  };
   var triggers = ScriptApp.getProjectTriggers();
   for (var i = 0; i < triggers.length; i++) {
-    if (triggers[i].getHandlerFunction() === 'scheduledDeltaSync') {
+    if (managed[triggers[i].getHandlerFunction()]) {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
-  ScriptApp.newTrigger('scheduledDeltaSync')
+  // Trigger A: runs natively every 5 minutes
+  ScriptApp.newTrigger('scheduledDeltaSyncA')
     .timeBased()
-    .everyMinutes(1)
+    .everyMinutes(5)
     .create();
+  // One-shot helper: fires 2.5 minutes later to create Trigger B (staggered 5-min -> effective 2.5-min cadence!)
+  ScriptApp.newTrigger('installStaggeredTriggerB')
+    .timeBased()
+    .after(150 * 1000)
+    .create();
+
   ensureSheets_();
-  Logger.log('Auto-sync trigger created: scheduledDeltaSync every 1 minute.');
+  // Run once immediately so quota log starts tracking right away
+  runScheduledDeltaCore_('setup');
+  Logger.log('Staggered 2.5m auto-sync configured (6m lookback): Trigger A active now, Trigger B auto-installs in 2.5m.');
+}
+
+function installStaggeredTriggerB() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    var fn = triggers[i].getHandlerFunction();
+    if (fn === 'scheduledDeltaSyncB' || fn === 'installStaggeredTriggerB') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  ScriptApp.newTrigger('scheduledDeltaSyncB')
+    .timeBased()
+    .everyMinutes(5)
+    .create();
+  runScheduledDeltaCore_('B');
+  Logger.log('Trigger B installed (5m staggered -> combined ~2.5m cadence with 6m lookback).');
 }
 
 function scheduledDeltaSync() {
-  withSyncLock_(function() {
+  runScheduledDeltaCore_('legacy');
+}
+function scheduledDeltaSyncA() {
+  runScheduledDeltaCore_('A');
+}
+function scheduledDeltaSyncB() {
+  runScheduledDeltaCore_('B');
+}
+
+function runScheduledDeltaCore_(slotTag) {
+  var tRunStart = Date.now();
+  var res = withSyncLock_(function() {
     var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
     var meta = readMetaMap_();
     var lastDay = meta.last_daily_seed_vn || '';
     if (lastDay !== todayVn) {
-      // Once per VN day: prune Andon_Recent to the hot 3-day window & ensure today's tasks are seeded
       rebuildRecentSheetFromArchive_();
       fetchAndMergeRange_(todayVn, todayVn, false);
       writeMeta_('last_daily_seed_vn', todayVn);
     }
-    return syncRecentDelta_(5);
+    return syncRecentDelta_(DELTA_LOOKBACK_MIN);
   });
+  // Record conservative execution duration (+0.4s GAS container overhead) in Andon_Quota_Log
+  var elapsedSec = Math.round(((Date.now() - tRunStart) / 1000 + 0.4) * 10) / 10;
+  recordTriggerQuotaUsage_(
+    elapsedSec,
+    (res && res.fetched_main) ? res.fetched_main : 0,
+    (res && res.fetched_sub) ? res.fetched_sub : 0
+  );
+  return res;
 }
 
 function rebuildRecentHotTab() {
@@ -211,7 +268,96 @@ function ensureSheets_() {
     shMeta.appendRow(['key', 'value']);
     shMeta.setFrozenRows(1);
   }
-  return { shIssues: shIssues, shRecent: shRecent, shMeta: shMeta };
+  var shQuota = ss.getSheetByName(SHEET_QUOTA_LOG);
+  if (!shQuota) {
+    shQuota = ss.insertSheet(SHEET_QUOTA_LOG);
+    shQuota.appendRow(QUOTA_LOG_HEADERS);
+    shQuota.setFrozenRows(1);
+  } else if (shQuota.getLastRow() === 0) {
+    shQuota.appendRow(QUOTA_LOG_HEADERS);
+    shQuota.setFrozenRows(1);
+  }
+  return { shIssues: shIssues, shRecent: shRecent, shMeta: shMeta, shQuota: shQuota };
+}
+
+function recordTriggerQuotaUsage_(runSec, mainCnt, subCnt) {
+  try {
+    var sheets = ensureSheets_();
+    var sh = sheets.shQuota;
+    var now = new Date();
+    var todayVn = fmtDateTz_(now, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+    var nowVn = fmtDateTz_(now, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss');
+    var lastRow = sh.getLastRow();
+    var targetRow = -1;
+    var runs = 0, usedSec = 0, mTot = 0, sTot = 0;
+
+    if (lastRow >= 2) {
+      var vals = sh.getRange(2, 1, lastRow - 1, QUOTA_LOG_HEADERS.length).getValues();
+      for (var i = vals.length - 1; i >= 0; i--) {
+        if (String(vals[i][0] || '').slice(0, 10) === todayVn) {
+          targetRow = i + 2;
+          runs = Number(vals[i][1] || 0);
+          usedSec = Number(vals[i][2] || 0);
+          mTot = Number(vals[i][6] || 0);
+          sTot = Number(vals[i][7] || 0);
+          break;
+        }
+      }
+    }
+
+    runs += 1;
+    usedSec = Math.round((usedSec + Number(runSec || 0)) * 10) / 10;
+    mTot += Number(mainCnt || 0);
+    sTot += Number(subCnt || 0);
+    var usedMin = Math.round((usedSec / 60) * 10) / 10;
+    var remMin = Math.max(0, Math.round(((QUOTA_DAILY_LIMIT_SEC - usedSec) / 60) * 10) / 10);
+    var pctUsed = Math.min(100, Math.round((usedSec / QUOTA_DAILY_LIMIT_SEC) * 1000) / 10);
+
+    var rowVals = [todayVn, runs, usedSec, usedMin, remMin, pctUsed, mTot, sTot, runSec, nowVn];
+    if (targetRow > 0) {
+      sh.getRange(targetRow, 1, 1, QUOTA_LOG_HEADERS.length).setValues([rowVals]);
+    } else {
+      sh.appendRow(rowVals);
+    }
+
+    // Also cache today's quota snapshot in Andon_Meta so ?action=andon reads it in 0 extra Sheet calls!
+    writeMeta_('quota_snapshot_json', JSON.stringify({
+      date_vn: todayVn,
+      runs_today: runs,
+      used_sec: usedSec,
+      used_min: usedMin,
+      limit_min: Math.round(QUOTA_DAILY_LIMIT_SEC / 60),
+      remaining_sec: Math.max(0, Math.round(QUOTA_DAILY_LIMIT_SEC - usedSec)),
+      remaining_min: remMin,
+      pct_used: pctUsed,
+      last_run_sec: runSec,
+      last_run_vn: nowVn,
+      schedule_label: 'Every 2.5m · 6m lookback'
+    }));
+  } catch (e) {
+    // Never let quota logging break sync
+  }
+}
+
+function readTodayQuotaSummary_(meta) {
+  var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  var snap = safeJson_(meta && meta.quota_snapshot_json, null);
+  if (snap && snap.date_vn === todayVn) {
+    return snap;
+  }
+  return {
+    date_vn: todayVn,
+    runs_today: 0,
+    used_sec: 0,
+    used_min: 0,
+    limit_min: Math.round(QUOTA_DAILY_LIMIT_SEC / 60),
+    remaining_sec: QUOTA_DAILY_LIMIT_SEC,
+    remaining_min: Math.round(QUOTA_DAILY_LIMIT_SEC / 60),
+    pct_used: 0,
+    last_run_sec: null,
+    last_run_vn: '',
+    schedule_label: 'Every 2.5m · 6m lookback'
+  };
 }
 
 function readMetaMap_() {
@@ -1609,6 +1755,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       sync_age_sec: syncAgeSec,
       error: meta.last_error || null
     },
+    quota: readTodayQuotaSummary_(meta),
     cards: cards,
     cases: mergedList
   };
