@@ -393,13 +393,39 @@ function toggleSurfaceMode() {
 
 function showNotice(msg, kind = 'info') {
   const el = document.getElementById('noticeBar');
-  el.textContent = msg;
-  const cls = kind === true || kind === 'err' ? ' err' : (kind === 'ok' ? ' ok' : '');
-  el.className = 'notice-bar' + cls;
-  el.style.display = 'block';
+  const cd = document.getElementById('refreshCountdown');
+  if (el) {
+    el.textContent = msg;
+    const cls = kind === true || kind === 'err' ? ' err' : (kind === 'ok' ? ' ok' : '');
+    el.className = 'notice-bar' + cls;
+    el.style.display = 'inline-flex';
+  }
+  if (cd) cd.style.display = 'none';
 }
 function hideNotice() {
-  document.getElementById('noticeBar').style.display = 'none';
+  const el = document.getElementById('noticeBar');
+  const cd = document.getElementById('refreshCountdown');
+  if (el) el.style.display = 'none';
+  if (cd) cd.style.display = 'inline-flex';
+}
+
+function updateRefreshCountdown() {
+  const cd = document.getElementById('refreshCountdown');
+  if (!cd) return;
+  if (STATE.loading) {
+    cd.textContent = '↻ Refreshing...';
+    return;
+  }
+  if (document.hidden) {
+    cd.textContent = '⏸ Auto-refresh paused';
+    return;
+  }
+  if (!_nextPollAtMs) {
+    cd.textContent = '↻ Connecting...';
+    return;
+  }
+  const rem = Math.max(0, Math.ceil((_nextPollAtMs - Date.now()) / 1000));
+  cd.innerHTML = `↻ <span class="q-long">Refresh in </span>${rem}s`;
 }
 
 // ---------------------------------------------------------------------------
@@ -485,13 +511,13 @@ function renderHeader() {
         qEl.textContent = `⛔ ${reason} · Use Fetch & Merge`;
       } else if (pct >= 85 || rem <= 12) {
         qEl.className = 'quota-pill q-red';
-        qEl.textContent = `⚠️ Sheet Quota Low: ${rem}m / ${q.limit_min}m left (${pct}% · ${q.runs_today} runs)`;
+        qEl.innerHTML = `⚠️ <span class="q-long">Sheet Quota Low: </span>${rem}m/${q.limit_min}m (${pct}%<span class="q-runs"> · ${q.runs_today} runs</span>)`;
       } else if (pct >= 60) {
         qEl.className = 'quota-pill q-warn';
-        qEl.textContent = `⏱ Sheet Quota: ${rem}m / ${q.limit_min}m left (${pct}% · ${q.runs_today} runs)`;
+        qEl.innerHTML = `⏱ <span class="q-long">Sheet Quota: </span>${rem}m/${q.limit_min}m (${pct}%<span class="q-runs"> · ${q.runs_today} runs</span>)`;
       } else {
         qEl.className = 'quota-pill';
-        qEl.textContent = `⏱ Sheet Quota: ${rem}m / ${q.limit_min}m left (${pct}% · ${q.runs_today} runs)`;
+        qEl.innerHTML = `⏱ <span class="q-long">Sheet Quota: </span>${rem}m/${q.limit_min}m (${pct}%<span class="q-runs"> · ${q.runs_today} runs</span>)`;
       }
 
       qEl.style.display = 'inline-flex';
@@ -1239,6 +1265,7 @@ function updateClocks() {
 
 setInterval(() => {
   updateClocks();
+  updateRefreshCountdown();
   if (STATE.payload) {
     renderHeader();
     if (STATE.view === 'details') updateLiveTimersInDom();
@@ -1253,6 +1280,7 @@ setInterval(() => {
 // - Exponential backoff on consecutive errors (30s -> 60s -> 120s)
 let _consecutivePollErrs = 0;
 let _pollTimer = null;
+let _nextPollAtMs = 0;
 
 function scheduleNextPoll() {
   if (_pollTimer) clearTimeout(_pollTimer);
@@ -1260,6 +1288,8 @@ function scheduleNextPoll() {
   const jitterMs = GAS_URL ? Math.floor(Math.random() * 8000) : 0;
   const backoffMult = _consecutivePollErrs > 0 ? Math.min(4, Math.pow(2, _consecutivePollErrs - 1)) : 1;
   const delayMs = (baseMs + jitterMs) * backoffMult;
+  _nextPollAtMs = Date.now() + delayMs;
+  updateRefreshCountdown();
   _pollTimer = setTimeout(async () => {
     if (!document.hidden) {
       await fetchAndon(false, true);
