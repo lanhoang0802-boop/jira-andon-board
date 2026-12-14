@@ -649,48 +649,39 @@ function renderHeader() {
   document.getElementById('periodSummary').textContent =
     `${totalCases} tracked case${totalCases === 1 ? '' : 's'} · Click any card or counter for details`;
 
-  // Update Google Sheet / Apps Script daily trigger quota pill at bottom-right footer (cloud mode)
-  // Turns SOLID RED if Google returns a quota error OR auto-sync is stale (>15m = 3 missed 5m cycles)!
+  // Update bottom-right Sheet Sync Usage pill (shows actual time used today — NO arbitrary upper cap).
+  // Turns SOLID RED ONLY when Google returns a quota error OR auto-sync actually stops (>15m stale / no sync)!
   const qEl = document.getElementById('quotaPill');
   if (qEl) {
     const q = p.quota;
-    if (q && q.limit_min) {
-      const pct = Number(q.pct_used || 0);
-      const rem = Number(q.remaining_min ?? q.limit_min);
+    if (q) {
+      const usedMin = Number(q.used_min || 0);
+      const runsToday = Number(q.runs_today || 0);
       const errTxt = String(sync.error || '').toLowerCase();
       const hasQuotaErr = /computer time|quota|too many times|limit|exceeded/.test(errTxt);
-      const isStaleTrigger = (age != null && age > 900); // >15 min since last sync (3 missed 5m cycles)
-      const isHardStopped = hasQuotaErr || isStaleTrigger;
-      const isEstFull = rem <= 2 || pct >= 98;
+      const isStaleTrigger = (age == null || age > 900); // No sync recorded OR >15 min since last sync (3 missed 5m cycles)
+      const isStopped = hasQuotaErr || isStaleTrigger;
 
-      if (isHardStopped) {
+      if (isStopped) {
         qEl.className = 'quota-pill q-critical';
         const reason = hasQuotaErr
           ? 'Google Quota Reached'
-          : `Auto-Sync Paused (${Math.floor(age / 60)}m ago)`;
-        qEl.textContent = `⛔ ${reason} · Use Fetch & Merge`;
-      } else if (isEstFull) {
-        qEl.className = 'quota-pill q-red';
-        qEl.innerHTML = `⚠️ <span class="q-long">Est. Quota Full · </span>Still Live (${q.used_min}m<span class="q-runs"> · ${q.runs_today} runs</span>)`;
-      } else if (pct >= 85 || rem <= 12) {
-        qEl.className = 'quota-pill q-red';
-        qEl.innerHTML = `⚠️ <span class="q-long">Sheet Quota Low: </span>${rem}m/${q.limit_min}m (${pct}%<span class="q-runs"> · ${q.runs_today} runs</span>)`;
-      } else if (pct >= 60) {
-        qEl.className = 'quota-pill q-warn';
-        qEl.innerHTML = `⏱ <span class="q-long">Sheet Quota: </span>${rem}m/${q.limit_min}m (${pct}%<span class="q-runs"> · ${q.runs_today} runs</span>)`;
+          : (age == null ? 'Auto-Sync Offline' : `Auto-Sync Stopped (${Math.floor(age / 60)}m ago)`);
+        qEl.textContent = `⛔ ${reason} · Used ${usedMin}m`;
       } else {
         qEl.className = 'quota-pill';
-        qEl.innerHTML = `⏱ <span class="q-long">Sheet Quota: </span>${rem}m/${q.limit_min}m (${pct}%<span class="q-runs"> · ${q.runs_today} runs</span>)`;
+        const lastRunPart = q.last_run_sec != null ? ` · last ${q.last_run_sec}s` : '';
+        qEl.innerHTML = `⏱ <span class="q-long">Sync Used: </span>${usedMin}m<span class="q-runs"> (${runsToday} runs${lastRunPart})</span>`;
       }
 
       qEl.style.display = 'inline-flex';
       const extra = [];
-      if (q.urlfetch_calls != null) extra.push(`Jira calls: ${q.urlfetch_calls}/${q.urlfetch_limit || 20000}`);
+      if (q.urlfetch_calls != null) extra.push(`Jira calls: ${q.urlfetch_calls}`);
       if (q.web_hits != null) extra.push(`Web hits: ${q.web_hits} (${q.ram_cache_rate ?? 100}% RAM)`);
       if (q.max_run_sec != null) extra.push(`Max run: ${q.max_run_sec}s`);
       if (q.lock_busy) extra.push(`Lock busy: ${q.lock_busy}`);
       if (q.errors_count) extra.push(`Errors: ${q.errors_count}`);
-      qEl.title = `${q.schedule_label || 'Auto-sync'} · Used ${q.used_min}m (${q.used_sec}s) today (${q.date_vn}) · Last run: ${q.last_run_sec != null ? q.last_run_sec + 's' : '—'} at ${q.last_run_vn || '—'} VN` +
+      qEl.title = `${q.schedule_label || 'Auto-sync'} · Used ${usedMin}m (${q.used_sec || 0}s) today (${q.date_vn || ''}) · ${runsToday} runs · Last run: ${q.last_run_sec != null ? q.last_run_sec + 's' : '—'} at ${q.last_run_vn || '—'} VN` +
         (extra.length ? ` · ${extra.join(' · ')}` : '') +
         ` · Full logs in Andon_Quota_Log & Andon_Event_Log`;
     } else {
