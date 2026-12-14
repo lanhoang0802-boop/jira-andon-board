@@ -524,7 +524,7 @@ body::after {
 .metric-card.is-filling:not(.is-standby)::before {
   opacity: 1;
   width: 100%;
-  transition: width 3s linear, opacity 0.12s ease;
+  transition: width 1.5s linear, opacity 0.12s ease;
 }
 .metric-card.is-peek-full:not(.is-standby)::before {
   opacity: 0;
