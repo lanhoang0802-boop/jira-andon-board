@@ -650,7 +650,7 @@ function renderHeader() {
     `${totalCases} tracked case${totalCases === 1 ? '' : 's'} · Click any card or counter for details`;
 
   // Update Google Sheet / Apps Script daily trigger quota pill at bottom-right footer (cloud mode)
-  // Automatically turns SOLID RED if quota reached, Google returns quota error, OR auto-sync is stale (>10m)!
+  // Turns SOLID RED if Google returns a quota error OR auto-sync is stale (>15m = 3 missed 5m cycles)!
   const qEl = document.getElementById('quotaPill');
   if (qEl) {
     const q = p.quota;
@@ -659,15 +659,19 @@ function renderHeader() {
       const rem = Number(q.remaining_min ?? q.limit_min);
       const errTxt = String(sync.error || '').toLowerCase();
       const hasQuotaErr = /computer time|quota|too many times|limit|exceeded/.test(errTxt);
-      const isStaleTrigger = (age != null && age > 600); // >10 min since last sync (4 missed 2.5m cycles)
-      const isExhausted = hasQuotaErr || rem <= 2 || pct >= 98 || isStaleTrigger;
+      const isStaleTrigger = (age != null && age > 900); // >15 min since last sync (3 missed 5m cycles)
+      const isHardStopped = hasQuotaErr || isStaleTrigger;
+      const isEstFull = rem <= 2 || pct >= 98;
 
-      if (isExhausted) {
+      if (isHardStopped) {
         qEl.className = 'quota-pill q-critical';
         const reason = hasQuotaErr
           ? 'Google Quota Reached'
-          : (rem <= 2 || pct >= 98 ? 'Daily Quota Reached (0m left)' : `Auto-Sync Paused (${Math.floor(age / 60)}m ago)`);
+          : `Auto-Sync Paused (${Math.floor(age / 60)}m ago)`;
         qEl.textContent = `⛔ ${reason} · Use Fetch & Merge`;
+      } else if (isEstFull) {
+        qEl.className = 'quota-pill q-red';
+        qEl.innerHTML = `⚠️ <span class="q-long">Est. Quota Full · </span>Still Live (${q.used_min}m<span class="q-runs"> · ${q.runs_today} runs</span>)`;
       } else if (pct >= 85 || rem <= 12) {
         qEl.className = 'quota-pill q-red';
         qEl.innerHTML = `⚠️ <span class="q-long">Sheet Quota Low: </span>${rem}m/${q.limit_min}m (${pct}%<span class="q-runs"> · ${q.runs_today} runs</span>)`;
