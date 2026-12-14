@@ -317,40 +317,194 @@ async function triggerManualSync() {
   return triggerFetchMerge();
 }
 
+function cleanTextForCsv(raw) {
+  if (!raw) return '';
+  let s = String(raw);
+  // Turn [Title](URL) into "Title (URL)" and [Attached Image: file|id] into "[Image: file]"
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)');
+  s = s.replace(/\[Attached Image:\s*([^\]]+)\]/g, (_, list) => {
+    const names = String(list).split(',').map(x => x.split('|')[0].trim()).filter(Boolean);
+    return `[Image: ${names.join(', ')}]`;
+  });
+  // Clean markdown table borders and <br> tags into neat readable lines for Excel cells
+  s = s.replace(/<br\s*\/?>/gi, '; ');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
+  s = s.replace(/^\s*\|\s*(?:---+\s*\|)+\s*$/gm, '');
+  s = s.replace(/^\s*\|\s*/gm, '').replace(/\s*\|\s*$/gm, '').replace(/\s*\|\s*/g, ' | ');
+  s = s.replace(/\n{3,}/g, '\n\n').trim();
+  // Prevent Excel from interpreting @mentions or bullet "- " / "+ " / "= " as formulas (#NAME? error)
+  if (/^[=+\-@]/.test(s)) s = ' ' + s;
+  return s;
+}
+
+function fmtBucketForCsv(bucket, kind) {
+  if (kind === 'reply') {
+    if (bucket === 'over') return 'OVER (>30m)';
+    if (bucket === 'warning') return 'AT RISK (21-30m)';
+    if (bucket === 'within') return 'OK (<=30m)';
+    if (bucket === 'ongoing') return 'WIP (<21m)';
+    if (bucket === 'no_reply_closed') return 'Closed · No Reply';
+    return 'N/A';
+  }
+  if (kind === 'qs') {
+    if (bucket === 'over') return 'OVER (>10m)';
+    if (bucket === 'warning') return 'AT RISK (7-10m)';
+    if (bucket === 'within') return 'OK (<=10m)';
+    if (bucket === 'ongoing') return 'Waiting (<7m)';
+    return 'N/A';
+  }
+  if (kind === 'fix') {
+    if (bucket === 'over') return 'OVER (>7m/o)';
+    if (bucket === 'warning') return 'AT RISK (5-7m/o)';
+    if (bucket === 'within') return 'OK (<=7m/o)';
+    if (bucket === 'ongoing') return 'Editing (<5m/o)';
+    return 'N/A';
+  }
+  return bucket || '';
+}
+
+function secToMinNum(sec) {
+  if (sec == null || Number.isNaN(Number(sec))) return '';
+  return (Math.max(0, Number(sec)) / 60).toFixed(2);
+}
+
 function exportCsv() {
   if (!GAS_URL) {
     window.open(`${API_BASE}/api/export.csv?${buildQueryParams()}`, '_blank');
     return;
   }
-  const cases = STATE.payload?.cases || [];
+  const isFilteredDetails = STATE.view === 'details';
+  const cases = isFilteredDetails ? getFilteredCases() : (STATE.payload?.cases || []);
   if (!cases.length) {
     showNotice('No cases in current view to export.', 'info');
     setTimeout(() => hideNotice(), 2500);
     return;
   }
+
   const headers = [
-    'Task ID', 'Sub-task ID', 'Client', 'Status', 'Subtask Status',
-    'Client Comment (VN)', 'APC Reply (VN)', 'Reply Time', 'Reply Bucket',
-    'QS Author', 'QS Table Time', 'QS Bucket',
-    'Photo Output', 'Output Source', 'Edit Time', 'Fix Speed/Out', 'Fix Bucket', 'Jira URL'
+    // 1. Case Identity & Scope
+    '#', 'Date (VN)', 'Task ID', 'Sub-task ID', 'Client', 'Task Summary',
+    'Main Status', 'Subtask Status', 'Assessment Points', 'Labels',
+    // 2. KPI 1 — Client Comment Reply (<30m)
+    'Reply SLA Status', 'Reply Time', 'Reply Min (Num)',
+    'Client Comment Time (VN)', 'Client Comment Time (Oslo)', 'Client Comment Author', 'Client Comment (Full)',
+    'APC Reply Time (VN)', 'APC Reply Time (Oslo)', 'APC Reply Author', 'APC Reply (Full)',
+    // 3. KPI 2 — QS Assessment Table (<10m)
+    'QS SLA Status', 'QS Table Time', 'QS Table Min (Num)', 'QS Wall Wait',
+    'QS Time (VN)', 'QS Author', 'QS Rejection Type', 'QS Quantity', 'QS ET',
+    'QS Action / Communication', 'QS Assessment (Full)',
+    // 4. KPI 3 — Fixing Speed (<7m/output)
+    'Fix SLA Status', 'Photo Output', 'Output Source', 'Edit Time',
+    'Fix Speed / Out', 'Fix Speed Min/Out (Num)', 'Subtask Close Time (VN)',
+    // 5. Direct Reference Links
+    'Main Task Jira URL', 'Sub-task Jira URL', 'Andon Direct Link'
   ];
+
   const csvEsc = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
   const lines = [headers.map(csvEsc).join(',')];
-  cases.forEach(c => {
+
+  const basePageUrl = `${window.location.origin}${window.location.pathname}`;
+  const periodInfo = STATE.payload?.period || {};
+
+  cases.forEach((c, idx) => {
+    const lv = liveCaseSeconds(c);
+    const qt = c.qs_table || {};
+    const fullClientText = (c.client_comments || []).length
+      ? c.client_comments.map((cc, ci) =>
+          (c.client_comments.length > 1 ? `[#${ci + 1} ${cc.created_vn} · ${cc.author}]\n` : '') + cleanTextForCsv(cc.body)
+        ).join('\n---\n')
+      : cleanTextForCsv(c.client_comment_snippet || '');
+
+    const replyTimeFmt = c.reply_bucket === 'no_reply_closed'
+      ? 'Closed · No Reply'
+      : (lv.replySec != null ? fmtSec(lv.replySec) + (!c.c_reply_done ? ' (live)' : '') : '—');
+    const qsTimeFmt = c.qs_bucket === 'none'
+      ? '—'
+      : (lv.qsSec != null ? fmtSec(lv.qsSec) + (!c.qs_done ? ' (live)' : '') : '—');
+    const fixTimeFmt = c.fix_bucket === 'none'
+      ? '—'
+      : (lv.fixSec != null ? fmtSec(lv.fixSec) + (!c.fix_done ? ' (live)' : '') : '—');
+    const fixSpeedFmt = c.fix_bucket === 'none'
+      ? '—'
+      : (lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' + (!c.fix_done ? ' (live)' : '') : '—');
+
+    const outSrcLabel = c.output_source === 'jira_fields' ? 'Jira Photo Fields'
+                      : (c.output_source === 'qs_est' ? 'QS Table Estimate' : '');
+    const deepHash = buildDeepLinkHash({
+      view: 'details',
+      metric: isFilteredDetails ? STATE.activeMetric : 'client_reply',
+      bucket: isFilteredDetails ? STATE.activeBucket : 'all',
+      focusKey: c.task_id
+    });
+
     lines.push([
-      c.task_id, c.subtask_id, c.client_tag, c.status, c.subtask_status,
-      c.client_comment_vn, c.c_reply_vn, c.reply_fmt, c.reply_bucket,
-      c.qs_author, c.qs_fmt, c.qs_bucket,
-      c.total_output ?? '', c.output_source ?? '', c.fix_fmt, c.fix_speed_fmt, c.fix_bucket, c.jira_url
+      idx + 1,
+      c.client_comment_date_vn || '',
+      c.task_id || '',
+      c.subtask_id && c.subtask_id !== '—' ? c.subtask_id : '',
+      c.client_tag || '',
+      cleanTextForCsv(c.summary || ''),
+      c.status || '',
+      c.subtask_status && c.subtask_status !== '—' ? c.subtask_status : '',
+      c.assessment_points || '',
+      c.labels || '',
+
+      fmtBucketForCsv(c.reply_bucket, 'reply'),
+      replyTimeFmt,
+      c.reply_bucket === 'no_reply_closed' ? '' : secToMinNum(lv.replySec),
+      c.client_comment_vn || '',
+      c.client_comment_oslo || '',
+      c.client_comment_author || '',
+      fullClientText,
+      c.c_reply_vn || '',
+      c.c_reply_oslo || '',
+      c.c_reply_author || '',
+      cleanTextForCsv(c.c_reply_body || ''),
+
+      fmtBucketForCsv(c.qs_bucket, 'qs'),
+      qsTimeFmt,
+      c.qs_bucket === 'none' ? '' : secToMinNum(lv.qsSec),
+      c.qs_wall_fmt || '',
+      c.qs_vn || '',
+      c.qs_author && c.qs_author !== 'Pending QS' ? c.qs_author : (c.qs_done ? '' : 'Pending QS'),
+      cleanTextForCsv(qt.rejection_type || ''),
+      cleanTextForCsv(qt.quantity_raw || ''),
+      cleanTextForCsv(qt.et || ''),
+      cleanTextForCsv(qt.action || ''),
+      cleanTextForCsv(c.qs_raw_body || ''),
+
+      fmtBucketForCsv(c.fix_bucket, 'fix'),
+      c.total_output ?? '',
+      outSrcLabel,
+      fixTimeFmt,
+      fixSpeedFmt,
+      c.fix_bucket === 'none' ? '' : secToMinNum(lv.fixSpeedSec),
+      c.subtask_resolved_vn || '',
+
+      c.jira_url || '',
+      c.subtask_url || '',
+      `${basePageUrl}${deepHash}`
     ].map(csvEsc).join(','));
   });
+
+  const datePart = (periodInfo.start && periodInfo.end && periodInfo.start !== periodInfo.end)
+    ? `${periodInfo.start}_to_${periodInfo.end}`
+    : (periodInfo.start || vnTodayStr());
+  const scopePart = isFilteredDetails ? `_${STATE.activeMetric}_${STATE.activeBucket}` : '';
+  const fileName = `andon_review_${STATE.mode}${scopePart}_${datePart}.csv`;
+
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `andon_${STATE.mode}_${vnTodayStr()}.csv`;
+  a.href = url;
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  showNotice(`✓ Exported ${cases.length} case${cases.length === 1 ? '' : 's'} -> ${fileName}`, 'ok');
+  setTimeout(() => hideNotice(), 3200);
 }
 
 function setPeriodMode(mode, skipHash = false) {
