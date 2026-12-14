@@ -872,9 +872,11 @@ function bindOverviewCardPeekHandlers() {
       }
     };
 
-    // Desktop mouse hover: 3s left-to-right fill -> reveal full details
+    const hasHiddenCardInfo = () => window.matchMedia('(max-width: 767px)').matches;
+
+    // Hover fill ONLY when card has hidden info (compact mobile/narrow view)
     cardEl.addEventListener('pointerenter', (e) => {
-      if (e.pointerType !== 'mouse') return;
+      if (e.pointerType !== 'mouse' || !hasHiddenCardInfo()) return;
       startFill(false);
     });
     cardEl.addEventListener('pointerleave', (e) => {
@@ -883,8 +885,9 @@ function bindOverviewCardPeekHandlers() {
       cancelFill(true);
     });
 
-    // Touch hold OR Mouse hold: 3s fill -> lock full view open; release does NOT open Details!
+    // Touch hold OR Mouse hold: 3s fill ONLY when card has hidden info (compact view)
     cardEl.addEventListener('pointerdown', (e) => {
+      if (!hasHiddenCardInfo()) return;
       if (e.target.closest('.tri-sq') || e.target.closest('.mc-peek-close')) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       isHolding = true;
@@ -1311,7 +1314,9 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
             : c.reply_bucket === 'over' ? 'sev-red'
             : c.reply_bucket === 'warning' ? 'sev-amber'
             : c.reply_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
-  const badgePrefix = c.reply_bucket === 'warning' ? '⚠️ At Risk' : (isLive && c.reply_bucket === 'over' ? '🔴 Open >30m' : '&lt;30m');
+  const badgePrefix = c.reply_bucket === 'warning' ? '⚠️ Risk'
+                    : (c.reply_bucket === 'over' ? (isLive ? '🔴 &gt;30m' : '&gt;30m')
+                    : (c.reply_bucket === 'ongoing' ? 'WIP' : '≤30m'));
 
   const clientHtml = (c.client_comments || []).length
     ? c.client_comments.map((cc, idx) => `
@@ -1405,7 +1410,9 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
   const sev = c.qs_bucket === 'over' ? 'sev-red'
             : c.qs_bucket === 'warning' ? 'sev-amber'
             : c.qs_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
-  const badgePrefix = c.qs_bucket === 'warning' ? '⚠️ At Risk' : (isLive && c.qs_bucket === 'over' ? '🔴 Wait >10m' : (c.qs_bucket === 'ongoing' ? 'Wait' : '&lt;10m'));
+  const badgePrefix = c.qs_bucket === 'warning' ? '⚠️ Risk'
+                    : (c.qs_bucket === 'over' ? (isLive ? '🔴 &gt;10m' : '&gt;10m')
+                    : (c.qs_bucket === 'ongoing' ? 'Wait' : '≤10m'));
 
   const subLink = c.subtask_url
     ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
@@ -1492,7 +1499,9 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
             : c.fix_bucket === 'warning' ? 'sev-amber'
             : c.fix_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
   const outLabel = c.total_output != null ? `${c.total_output}${c.output_source === 'qs_est' ? ' (QS est)' : ''}` : '—';
-  const badgePrefix = c.fix_bucket === 'warning' ? '⚠️ At Risk' : (isLive && c.fix_bucket === 'over' ? '🔴 Open >7m/o' : '&lt;7m/o');
+  const badgePrefix = c.fix_bucket === 'warning' ? '⚠️ Risk'
+                    : (c.fix_bucket === 'over' ? (isLive ? '🔴 &gt;7m/o' : '&gt;7m/o')
+                    : (c.fix_bucket === 'ongoing' ? 'WIP' : '≤7m/o'));
 
   const subLink = c.subtask_url
     ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
