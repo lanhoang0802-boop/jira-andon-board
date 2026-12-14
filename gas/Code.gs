@@ -27,9 +27,10 @@ var SHEET_META = 'Andon_Meta';
 var SHEET_QUOTA_LOG = 'Andon_Quota_Log'; // Daily quota & traffic telemetry (1 row/day)
 var SHEET_EVENT_LOG = 'Andon_Event_Log'; // Detailed event log: Fetch&Merge, slow runs, lock collisions, errors
 var RECENT_WINDOW_DAYS = 4;              // 3+ full days buffer across VN/Oslo timezones
-var DELTA_LOOKBACK_MIN = 6;              // 6-minute Jira lookback on 2.5-minute staggered sync
+var DELTA_LOOKBACK_MIN = 7;              // 7-minute Jira lookback on 5-minute sync (2m drift buffer)
 var QUOTA_DAILY_LIMIT_SEC = 5400;        // 90 minutes/day Google Apps Script consumer trigger cap
 var RUN_URLFETCH_COUNT = 0;              // Per-execution counter of UrlFetchApp calls to Jira
+var _EXEC_SHEETS_CACHE = null;           // Per-execution memoized sheet handles (avoids 6x openById!)
 var QUOTA_LOG_HEADERS = [
   'date_vn', 'trigger_runs', 'used_sec', 'used_min', 'remaining_min', 'pct_used',
   'max_run_sec', 'urlfetch_calls', 'web_hits', 'ram_cache_hits', 'sheet_reads',
@@ -159,10 +160,10 @@ function jsonOut_(obj) {
 }
 
 // ============================================================================
-// ONE-CLICK SETUP & 2.5-MIN STAGGERED AUTO-SYNC (6m LOOKBACK) + QUOTA LOGGING
+// ONE-CLICK SETUP & 5-MIN AUTO-SYNC (7m LOOKBACK) + QUOTA LOGGING (v7)
 // ============================================================================
 function setupAutoSyncTrigger() {
-  // Remove any old delta sync triggers cleanly to prevent duplicates
+  // Remove ALL old delta sync triggers cleanly (including legacy Trigger B)
   var managed = {
     scheduledDeltaSync: true,
     scheduledDeltaSyncA: true,
@@ -175,24 +176,19 @@ function setupAutoSyncTrigger() {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
-  // Trigger A: runs natively every 5 minutes
+  // Single clean native 5-minute trigger (288 runs/day -> ~10-14 min/24h = ~13% of 90m quota!)
   ScriptApp.newTrigger('scheduledDeltaSyncA')
     .timeBased()
     .everyMinutes(5)
     .create();
-  // One-shot helper: fires 2.5 minutes later to create Trigger B (staggered 5-min -> effective 2.5-min cadence!)
-  ScriptApp.newTrigger('installStaggeredTriggerB')
-    .timeBased()
-    .after(150 * 1000)
-    .create();
 
   ensureSheets_();
-  // Run once immediately so quota log starts tracking right away
   runScheduledDeltaCore_('setup');
-  Logger.log('Staggered 2.5m auto-sync configured (6m lookback): Trigger A active now, Trigger B auto-installs in 2.5m.');
+  Logger.log('Single 5-min auto-sync configured (7m lookback): Trigger A active, legacy Trigger B removed.');
 }
 
 function installStaggeredTriggerB() {
+  // Legacy no-op: clean up if ever invoked
   var triggers = ScriptApp.getProjectTriggers();
   for (var i = 0; i < triggers.length; i++) {
     var fn = triggers[i].getHandlerFunction();
@@ -200,22 +196,17 @@ function installStaggeredTriggerB() {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
-  ScriptApp.newTrigger('scheduledDeltaSyncB')
-    .timeBased()
-    .everyMinutes(5)
-    .create();
-  runScheduledDeltaCore_('B');
-  Logger.log('Trigger B installed (5m staggered -> combined ~2.5m cadence with 6m lookback).');
 }
 
 function scheduledDeltaSync() {
   runScheduledDeltaCore_('legacy');
 }
 function scheduledDeltaSyncA() {
-  runScheduledDeltaCore_('A');
+  runScheduledDeltaCore_('5m');
 }
 function scheduledDeltaSyncB() {
-  runScheduledDeltaCore_('B');
+  // Self-clean legacy staggered Trigger B so only 1 clean 5-minute trigger remains
+  installStaggeredTriggerB();
 }
 
 function runScheduledDeltaCore_(slotTag) {
@@ -225,14 +216,15 @@ function runScheduledDeltaCore_(slotTag) {
   var runErr = '';
   try {
     res = withSyncLock_(function() {
+      // Lightweight once-a-day in-place prune of Andon_Recent (~1-2s, ZERO Jira calls, ZERO 2000-row scan!)
+      // Tracked in ScriptProperties (pure string — immune to Google Sheets Date auto-conversion!)
       var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
-      var meta = readMetaMap_();
-      var lastDay = meta.last_daily_seed_vn || '';
-      if (lastDay !== todayVn) {
-        var rb = rebuildRecentSheetFromArchive_();
-        var fm = fetchAndMergeRange_(todayVn, todayVn, false);
-        writeMeta_('last_daily_seed_vn', todayVn);
-        appendEventLog_('DAILY_SEED', fm.elapsed_sec, RUN_URLFETCH_COUNT, 'Pruned recent=' + rb.kept + ' · ' + fm.message, '');
+      var props = PropertiesService.getScriptProperties();
+      var lastPruneVn = String(props.getProperty('LAST_RECENT_PRUNE_VN') || '');
+      if (lastPruneVn !== todayVn) {
+        var pr = pruneRecentSheetInPlace_();
+        props.setProperty('LAST_RECENT_PRUNE_VN', todayVn);
+        appendEventLog_('DAILY_PRUNE', pr.elapsed_sec, 0, 'Recent kept=' + pr.kept + ', removed=' + pr.removed, '');
       }
       return syncRecentDelta_(DELTA_LOOKBACK_MIN);
     });
@@ -243,11 +235,11 @@ function runScheduledDeltaCore_(slotTag) {
   } catch (err) {
     runErr = String(err && err.message ? err.message : err);
     bumpRamStat_('errors_count', 1);
-    writeMeta_('last_error', runErr);
+    writeMetaBatch_({ last_error: runErr });
     putLiveMetaRam_({ last_error: runErr });
     appendEventLog_('ERROR', Math.round((Date.now() - tRunStart) / 100) / 10, RUN_URLFETCH_COUNT, 'trigger:' + slotTag, runErr);
   }
-  // Record conservative execution duration (+0.4s GAS container overhead) + flush all RAM stats to Andon_Quota_Log
+  // Record conservative execution duration (+0.4s GAS container overhead) + flush RAM stats to Andon_Quota_Log
   var elapsedSec = Math.round(((Date.now() - tRunStart) / 1000 + 0.4) * 10) / 10;
   if (elapsedSec > 10 && !runErr) {
     appendEventLog_('SLOW_TRIGGER', elapsedSec, RUN_URLFETCH_COUNT, 'slot=' + slotTag + ' main=' + ((res && res.fetched_main) || 0) + ' sub=' + ((res && res.fetched_sub) || 0), '');
@@ -311,6 +303,7 @@ function getSpreadsheet_() {
 }
 
 function ensureSheets_() {
+  if (_EXEC_SHEETS_CACHE) return _EXEC_SHEETS_CACHE;
   var ss = getSpreadsheet_();
   var initTab = function(name) {
     var sh = ss.getSheetByName(name);
@@ -352,7 +345,8 @@ function ensureSheets_() {
     shEvents.appendRow(EVENT_LOG_HEADERS);
     shEvents.setFrozenRows(1);
   }
-  return { shIssues: shIssues, shRecent: shRecent, shMeta: shMeta, shQuota: shQuota, shEvents: shEvents };
+  _EXEC_SHEETS_CACHE = { shIssues: shIssues, shRecent: shRecent, shMeta: shMeta, shQuota: shQuota, shEvents: shEvents };
+  return _EXEC_SHEETS_CACHE;
 }
 
 function bumpRamStat_(field, delta) {
@@ -478,7 +472,7 @@ function recordTriggerQuotaUsage_(runSec, urlFetchRun, errRun) {
       errors_count: errTot,
       last_run_sec: runSec,
       last_run_vn: nowVn,
-      schedule_label: 'Every 2.5m · 6m lookback'
+      schedule_label: 'Every 5m · 7m lookback'
     };
     writeMeta_('quota_snapshot_json', JSON.stringify(snapObj));
     putLiveMetaRam_({ quota: snapObj });
@@ -629,7 +623,7 @@ function readTodayQuotaSummary_(meta) {
     pct_used: 0,
     last_run_sec: null,
     last_run_vn: '',
-    schedule_label: 'Every 2.5m · 6m lookback'
+    schedule_label: 'Every 5m · 7m lookback'
   };
 }
 
@@ -641,25 +635,54 @@ function readMetaMap_() {
   if (lastRow < 2) return out;
   var vals = sh.getRange(2, 1, lastRow - 1, 2).getValues();
   for (var i = 0; i < vals.length; i++) {
-    if (vals[i][0]) out[String(vals[i][0])] = String(vals[i][1] || '');
+    if (!vals[i][0]) continue;
+    var v = vals[i][1];
+    out[String(vals[i][0])] = (v instanceof Date)
+      ? fmtDateTz_(v, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd')
+      : String(v == null ? '' : v);
   }
   return out;
 }
 
-function writeMeta_(k, v) {
+function writeMetaBatch_(patchObj) {
+  if (!patchObj) return;
+  var keysToWrite = Object.keys(patchObj);
+  if (!keysToWrite.length) return;
   var sheets = ensureSheets_();
   var sh = sheets.shMeta;
   var lastRow = sh.getLastRow();
-  if (lastRow >= 2) {
-    var keys = sh.getRange(2, 1, lastRow - 1, 1).getValues();
-    for (var i = 0; i < keys.length; i++) {
-      if (String(keys[i][0]) === k) {
-        sh.getRange(i + 2, 2).setValue(String(v));
-        return;
-      }
+  var existingRows = lastRow >= 2 ? sh.getRange(2, 1, lastRow - 1, 2).getValues() : [];
+  var rowIdxByKey = {};
+  for (var i = 0; i < existingRows.length; i++) {
+    var ek = String(existingRows[i][0] || '');
+    if (ek) rowIdxByKey[ek] = i;
+  }
+  var toAppend = [];
+  var modified = false;
+  for (var j = 0; j < keysToWrite.length; j++) {
+    var k = keysToWrite[j];
+    var rawStr = String(patchObj[k] == null ? '' : patchObj[k]);
+    // Prefix date-like values with apostrophe so Google Sheets NEVER converts them to Date objects
+    var safeVal = /^\d{4}-\d{2}-\d{2}$/.test(rawStr) ? ("'" + rawStr) : rawStr;
+    if (rowIdxByKey[k] !== undefined) {
+      existingRows[rowIdxByKey[k]][1] = safeVal;
+      modified = true;
+    } else {
+      toAppend.push([k, safeVal]);
     }
   }
-  sh.appendRow([k, String(v)]);
+  if (modified && existingRows.length) {
+    sh.getRange(2, 1, existingRows.length, 2).setValues(existingRows);
+  }
+  if (toAppend.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, toAppend.length, 2).setValues(toAppend);
+  }
+}
+
+function writeMeta_(k, v) {
+  var obj = {};
+  obj[k] = v;
+  writeMetaBatch_(obj);
 }
 
 /**
@@ -773,6 +796,31 @@ function upsertIssuesToSheet_(records) {
   if (recentRecs.length) {
     upsertToSingleSheet_(sheets.shRecent, recentRecs);
   }
+}
+
+function pruneRecentSheetInPlace_() {
+  var t0 = Date.now();
+  var sheets = ensureSheets_();
+  var shRecent = sheets.shRecent;
+  var lastRow = shRecent.getLastRow();
+  if (lastRow < 2) return { kept: 0, removed: 0, elapsed_sec: 0 };
+  var cutoffIso = new Date(Date.now() - RECENT_WINDOW_DAYS * 86400000).toISOString();
+  var rows = shRecent.getRange(2, 1, lastRow - 1, ISSUE_HEADERS.length).getValues();
+  var kept = [];
+  for (var i = 0; i < rows.length; i++) {
+    var up = String(rows[i][11] || '');
+    if (up >= cutoffIso) kept.push(rows[i]);
+  }
+  var removed = rows.length - kept.length;
+  if (removed > 0) {
+    shRecent.clearContents();
+    shRecent.getRange(1, 1, 1, ISSUE_HEADERS.length).setValues([ISSUE_HEADERS]);
+    if (kept.length) {
+      shRecent.getRange(2, 1, kept.length, ISSUE_HEADERS.length).setValues(kept);
+    }
+  }
+  var elapsed = Math.round((Date.now() - t0) / 100) / 10;
+  return { kept: kept.length, removed: removed, elapsed_sec: elapsed };
 }
 
 function rebuildRecentSheetFromArchive_() {
@@ -1524,9 +1572,7 @@ function syncRecentDelta_(lookbackMin) {
     var idleElapsed = Math.round((Date.now() - t0) / 100) / 10;
     var idleMsg = 'Live delta OK (0 changed in ' + idleElapsed + 's)';
     var nowIso0 = new Date().toISOString();
-    writeMeta_('last_sync_utc', nowIso0);
-    writeMeta_('last_sync_status', idleMsg);
-    writeMeta_('last_error', '');
+    writeMetaBatch_({ last_sync_utc: nowIso0, last_sync_status: idleMsg, last_error: '' });
     putLiveMetaRam_({ last_sync_utc: nowIso0, last_sync_status: idleMsg });
     return { ok: true, fetched_main: 0, fetched_sub: 0, elapsed_sec: idleElapsed };
   }
@@ -1556,9 +1602,7 @@ function syncRecentDelta_(lookbackMin) {
     var skipElapsed = Math.round((Date.now() - t0) / 100) / 10;
     var skipMsg = 'Live delta OK (all up-to-date in ' + skipElapsed + 's)';
     var nowIso1 = new Date().toISOString();
-    writeMeta_('last_sync_utc', nowIso1);
-    writeMeta_('last_sync_status', skipMsg);
-    writeMeta_('last_error', '');
+    writeMetaBatch_({ last_sync_utc: nowIso1, last_sync_status: skipMsg, last_error: '' });
     putLiveMetaRam_({ last_sync_utc: nowIso1, last_sync_status: skipMsg });
     return { ok: true, fetched_main: 0, fetched_sub: 0, elapsed_sec: skipElapsed };
   }
@@ -1584,9 +1628,7 @@ function syncRecentDelta_(lookbackMin) {
   var elapsed = Math.round((Date.now() - t0) / 100) / 10;
   var msg = 'Live delta OK (' + fetchedMain.length + ' main, ' + fetchedSub.length + ' sub in ' + elapsed + 's)';
   var nowIso2 = new Date().toISOString();
-  writeMeta_('last_sync_utc', nowIso2);
-  writeMeta_('last_sync_status', msg);
-  writeMeta_('last_error', '');
+  writeMetaBatch_({ last_sync_utc: nowIso2, last_sync_status: msg, last_error: '' });
   putLiveMetaRam_({ last_sync_utc: nowIso2, last_sync_status: msg });
   if (fetchedMain.length > 0 || fetchedSub.length > 0) bumpCacheVersion_();
   return { ok: true, fetched_main: fetchedMain.length, fetched_sub: fetchedSub.length, elapsed_sec: elapsed };
