@@ -977,7 +977,7 @@ function closeCardPeek() {
 
 let _docPeekOutsideBound = false;
 function bindOverviewCardPeekHandlers() {
-  const FILL_MS = 3000;
+  const FILL_MS = 1500;
   const HOLD_SUPPRESS_MS = 280;
 
   if (!_docPeekOutsideBound) {
