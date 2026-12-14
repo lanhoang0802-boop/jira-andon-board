@@ -384,22 +384,6 @@ function applyCustomRange() {
   fetchAndon(true);
 }
 
-function toggleTvMode() {
-  document.body.classList.toggle('tv-mode');
-  if (document.body.classList.contains('tv-mode')) {
-    showOverview();
-  }
-}
-
-function toggleSurfaceMode() {
-  const isSoft = document.body.classList.toggle('mode-soft');
-  const btn = document.getElementById('btnSurfaceMode');
-  if (btn) {
-    btn.textContent = isSoft ? '📄 Soft Tint' : '📄 Full Matte';
-    btn.classList.toggle('is-active', isSoft);
-  }
-}
-
 function showNotice(msg, kind = 'info') {
   const el = document.getElementById('noticeBar');
   const cd = document.getElementById('refreshCountdown');
