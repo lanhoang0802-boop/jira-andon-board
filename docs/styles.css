@@ -602,20 +602,6 @@ body::after {
   min-width: 0;
 }
 
-/* Optional Soft Paper Tint Surface Mode */
-body.mode-soft .metric-card:not(.is-standby) .kc-left {
-  background: var(--c-paper-tint);
-  color: var(--text);
-  border-left: 6px solid var(--c-matte);
-}
-body.mode-soft .metric-card:not(.is-standby) .mc-slot {
-  background: var(--c-matte);
-  color: var(--c-fg);
-}
-body.mode-soft .metric-card:not(.is-standby) .mc-pct-val {
-  color: var(--c-border);
-}
-
 /* Standby 4th Slot */
 .metric-card.is-standby {
   background: #f2efe8;
@@ -2631,20 +2617,3 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-val {
   .mc-title { font-size: 13.5px; }
   .tri-sq.sq-warn b { font-size: 15px; }
 }
-
-/* TV Fullscreen Wallboard Mode */
-body.tv-mode .period-hint,
-body.tv-mode .action-btns { opacity: 0.75; }
-body.tv-mode .cards-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 18px;
-  margin-top: 12px;
-}
-body.tv-mode .metric-card { min-height: 150px; }
-body.tv-mode .kc-left { padding: 14px 15px; }
-body.tv-mode .kc-right { padding: 14px 14px 16px; }
-body.tv-mode .mc-title { font-size: 17px; }
-body.tv-mode .mc-pct-val { font-size: 40px; }
-body.tv-mode .mc-avg-val { font-size: 28px; }
-body.tv-mode .tri-sq { padding: 11px 4px 9px; }
-body.tv-mode .tri-sq b { font-size: 22px; }
