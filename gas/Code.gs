@@ -176,6 +176,10 @@ function doGet(e) {
       return jsonOut_(fetchJiraImagePreview_(params.id || '', params.issue || '', params.file || ''));
     }
 
+    if (action === 'dossier') {
+      return jsonOut_(fetchTaskDossier_(params.key || '', params.date || ''));
+    }
+
     // Default: action === 'andon' (Served from chunked RAM CacheService in ~0.1s for 100+ concurrent viewers!)
     var mode = (params.mode || 'daily').toLowerCase();
     var autoFetch = params.auto !== '0';
@@ -658,7 +662,7 @@ function cachePutChunkedJson_(baseKey, obj, ttlSec) {
       return true;
     }
     var n = Math.ceil(str.length / CHUNK);
-    if (n > 18) return false; // Guard extreme custom ranges (>1.5 MB)
+    if (n > 35) return false; // Guard extreme custom ranges (>2.9 MB)
     var map = {};
     map[baseKey + '#n'] = String(n);
     for (var i = 0; i < n; i++) {
@@ -677,7 +681,7 @@ function cacheGetChunkedJson_(baseKey) {
     var nStr = c.get(baseKey + '#n');
     if (!nStr) return null;
     var n = parseInt(nStr, 10);
-    if (!n || n < 1 || n > 18) return null;
+    if (!n || n < 1 || n > 35) return null;
     var keys = [];
     for (var i = 0; i < n; i++) keys.push(baseKey + '#' + i);
     var parts = c.getAll(keys);
@@ -735,8 +739,9 @@ function getCachedAndonPayload_(mode, startArg, endArg, autoFetch) {
     }
     var fresh = buildAndonPayload_(mode, startArg, endArg, autoFetch);
     fresh.from_ram_cache = false;
-    // Cache Daily for 150s, Week/Month/Custom for 180s (invalidated immediately if Jira data changes)
-    cachePutChunkedJson_(cacheKey, fresh, mode === 'daily' ? 150 : 180);
+    var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+    var ttl = (period.end < todayVn) ? 1800 : (mode === 'daily' ? 150 : 180);
+    cachePutChunkedJson_(cacheKey, fresh, ttl);
     return fresh;
   } finally {
     if (gotLock) lock.releaseLock();
@@ -2444,9 +2449,10 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         subtask_resolved_vn: subResVn,
         input_path: inputPath,
         output_path: outputPath,
-        subtask_description: matchedSub ? (matchedSub.description || '') : '',
+        all_comments_count: mComments.length,
+        history_count: m.history.length,
         all_comments: mComments,
-        history: m.history.slice(0, 15)
+        history: m.history.slice(-25)
       };
 
       cases.push(caseObj);
@@ -2541,9 +2547,10 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         subtask_resolved_oslo: dr3.oslo,
         subtask_resolved_vn: dr3.vn,
         input_path: '', output_path: '',
-        subtask_description: sObj3.description || '',
+        all_comments_count: sObj3.comments.length,
+        history_count: sObj3.history.length,
         all_comments: sObj3.comments,
-        history: sObj3.history.slice(0, 15)
+        history: sObj3.history.slice(-25)
       });
     }
   }
@@ -2648,6 +2655,14 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     }
   }
 
+  // Slim large Month/Custom payloads (>60 cases) so they fit Google RAM cache (7x smaller! Dossier lazy-loads on click)
+  if (mergedList.length > 60) {
+    for (var sl = 0; sl < mergedList.length; sl++) {
+      delete mergedList[sl].all_comments;
+      delete mergedList[sl].history;
+    }
+  }
+
   var meta = readMetaMap_();
   var lastSyncDt = parseIsoDate_(meta.last_sync_utc);
   var syncAgeSec = lastSyncDt ? Math.max(0, Math.floor((refNow.getTime() - lastSyncDt.getTime()) / 1000)) : null;
@@ -2668,6 +2683,41 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     cards: cards,
     cases: mergedList
   };
+}
+
+function fetchTaskDossier_(issueKey, dateVn) {
+  var k = String(issueKey || '').trim();
+  if (!k) return { ok: false, error: 'Missing key' };
+  var candidates = [];
+  if (dateVn && String(dateVn).length >= 7) {
+    var archSh = findArchiveSheetForMonth_(String(dateVn).slice(0, 7));
+    if (archSh) candidates.push(archSh);
+  }
+  var sheets = ensureSheets_();
+  candidates.push(sheets.shRecent);
+  candidates.push(sheets.shIssues);
+
+  for (var i = 0; i < candidates.length; i++) {
+    var sh = candidates[i];
+    if (!sh) continue;
+    var lastRow = sh.getLastRow();
+    if (lastRow < 2) continue;
+    var keys = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (var r = 0; r < keys.length; r++) {
+      if (String(keys[r][0] || '').trim() === k) {
+        var rowVals = sh.getRange(r + 2, 20, 1, 2).getValues()[0];
+        var cmts = safeJson_(String(rowVals[0] || '[]'), []);
+        for (var ci = 0; ci < cmts.length; ci++) {
+          var cls = classifyCommentOrigin_(cmts[ci].author, cmts[ci].body, cmts[ci].jsd_public);
+          cmts[ci].category = cls.cat;
+          cmts[ci].category_label = cls.lbl;
+        }
+        var hist = safeJson_(String(rowVals[1] || '[]'), []);
+        return { ok: true, key: k, all_comments: cmts, history: hist };
+      }
+    }
+  }
+  return { ok: false, error: 'Task not found in Sheet: ' + k };
 }
 
 function sumPositiveOutputs_(subObj) {
