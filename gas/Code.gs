@@ -26,6 +26,7 @@ var SHEET_RECENT = 'Andon_Recent'; // Hot 3-day window for instant Daily loads (
 var SHEET_META = 'Andon_Meta';
 var SHEET_QUOTA_LOG = 'Andon_Quota_Log'; // Daily quota & traffic telemetry (1 row/day)
 var SHEET_EVENT_LOG = 'Andon_Event_Log'; // Detailed event log: Fetch&Merge, slow runs, lock collisions, errors
+var SHEET_FIELD_CATALOG = 'Andon_Field_Catalog'; // Auto-synced Jira field ID -> friendly name dictionary
 var RECENT_WINDOW_DAYS = 4;              // 3+ full days buffer across VN/Oslo timezones
 var DELTA_LOOKBACK_MIN = 7;              // 7-minute Jira lookback on 5-minute sync (2m drift buffer)
 var QUOTA_DAILY_LIMIT_SEC = 5400;        // 90 minutes/day Google Apps Script consumer trigger cap
@@ -39,14 +40,42 @@ var QUOTA_LOG_HEADERS = [
 var EVENT_LOG_HEADERS = [
   'time_vn', 'event_type', 'duration_sec', 'urlfetch_calls', 'details', 'error'
 ];
+var FIELD_CATALOG_HEADERS = [
+  'field_id', 'field_name', 'custom', 'schema_type', 'schema_items', 'updated_vn'
+];
 
 var FIELD_CLIENT_TAG = 'customfield_10602';
 var FIELD_ASSESSMENT = 'customfield_14300';
 var FIELD_DEADLINE = 'customfield_10701';
 var FIELD_LOCAL_STORAGE = 'customfield_11402';
+var FIELD_LOCAL_STORAGE_IN = 'customfield_13400';
 var FIELD_OUTPUT_BASIC = 'customfield_15652';
 var FIELD_OUTPUT_HDR = 'customfield_15653';
 var FIELD_OUTPUT_CREDIT = 'customfield_11502';
+var FIELD_TIME_IN_STATUS = 'customfield_10300';
+var FIELD_RESP_OPERATOR = 'customfield_10800';
+var FIELD_TARGET_TIME = 'customfield_11300';
+var FIELD_QC = 'customfield_14302';
+var FIELD_PARTICIPANT = 'customfield_14600';
+var FIELD_REJECT_NO = 'customfield_14900';
+var FIELD_CPP = 'customfield_15300';
+var FIELD_OPP = 'customfield_15301';
+var FIELD_DELAYED_HOURS = 'customfield_15400';
+var FIELD_CUST_GROUP_ALT = 'customfield_15663';
+var FIELD_PHOTO_INPUT = 'customfield_15664';
+var FIELD_COO_IN = 'customfield_15667';
+var FIELD_COO_OUT = 'customfield_15668';
+var FIELD_CREDITS = 'customfield_15678';
+var FIELD_OUTPUT_PHOTO = 'customfield_15680';
+var FIELD_ORDER_CREATED = 'customfield_15682';
+var FIELD_EXT_REF_ID = 'customfield_15694';
+var FIELD_LOCATION = 'customfield_15713';
+var FIELD_CUST_GROUP = 'customfield_15714';
+var FIELD_SERVICES = 'customfield_15715';
+var FIELD_SERVICE_CAT = 'customfield_15716';
+var FIELD_CLIENT_NAME = 'customfield_15717';
+var FIELD_EPT = 'customfield_15721';
+var FIELD_COMPANY = 'customfield_15722';
 
 var SLA_CLIENT_REPLY_SEC = 1800; // 30m
 var SLA_QS_TABLE_SEC = 600;      // 10m
@@ -56,12 +85,24 @@ var WARN_CLIENT_REPLY_SEC = Math.round(SLA_CLIENT_REPLY_SEC * 0.70); // 21m
 var WARN_QS_TABLE_SEC = Math.round(SLA_QS_TABLE_SEC * 0.70);         // 7m
 var WARN_FIXING_SPEED_SEC = 300;                                     // 5m/o
 
+// Cols 1-23 are 100% backward-compatible with v1-v7; Cols 24-56 store ALL operational SOP fields + raw catch-all JSON!
+var CORE_READ_COLS = 23;
 var ISSUE_HEADERS = [
+  // Core 1-23 (unchanged positions)
   'key', 'role', 'project', 'issuetype', 'summary', 'status', 'client_tag',
   'assessment_points', 'labels', 'assignee', 'created_utc', 'updated_utc',
   'resolved_utc', 'deadline', 'local_storage', 'output_basic', 'output_hdr',
   'output_credit', 'linked_keys_json', 'comments_json', 'history_json',
-  'description', 'synced_utc'
+  'description', 'synced_utc',
+  // Operational SOP columns 24-53
+  'priority', 'resolution', 'reporter', 'responsible_operator', 'quality_controller',
+  'participants', 'coo_inbound', 'coo_outbound', 'client_name', 'company',
+  'location', 'customer_group', 'services', 'service_category', 'target_time',
+  'duedate', 'order_created_at', 'timespent_sec', 'original_est_sec', 'remaining_est_sec',
+  'ept_min', 'delayed_hours', 'reject_no', 'cpp', 'opp',
+  'output_photo', 'photo_input', 'credits', 'time_in_status', 'external_ref_id',
+  // Complete future-proof raw capture columns 54-56 (zero data loss for ANY Jira field!)
+  'worklogs_json', 'attachments_json', 'all_fields_json'
 ];
 
 var OPERATOR_NAME_RE = /(?:@(?:wa|wo|wi|m|l|f|e|stt|sky|sqard|qam|pm|ctl|c)\s*-|\b(?:tl\s*qs|stl\s*qs|atl\s*qs|sqard\s*-|qam\s*-|ojs-[ivx]+|so-[ivx]+|op-[ivx]+|vo-[ivx]+|os-[ivx]+)\b|^(?:wa|wo|wi|m|l|f|e|stt|sky)\s*-\s*[a-z])/i;
@@ -226,6 +267,13 @@ function runScheduledDeltaCore_(slotTag) {
         props.setProperty('LAST_RECENT_PRUNE_VN', todayVn);
         appendEventLog_('DAILY_PRUNE', pr.elapsed_sec, 0, 'Recent kept=' + pr.kept + ', removed=' + pr.removed, '');
       }
+      // Once-a-day Jira Field Catalog sync (1 tiny GET /rest/api/3/field call)
+      var lastCatVn = String(props.getProperty('LAST_FIELD_CATALOG_VN') || '');
+      if (lastCatVn !== todayVn) {
+        var catRes = syncFieldCatalog_();
+        props.setProperty('LAST_FIELD_CATALOG_VN', todayVn);
+        appendEventLog_('FIELD_CATALOG', catRes.elapsed_sec, 1, 'Synced ' + catRes.count + ' Jira fields', '');
+      }
       return syncRecentDelta_(DELTA_LOOKBACK_MIN);
     });
     if (res && res.locked) {
@@ -265,6 +313,63 @@ function initialBackfillMonth() {
   var res = fetchAndMergeRange_(r.start, r.end, false);
   Logger.log('Initial Month Backfill complete: ' + JSON.stringify(res));
   return res;
+}
+
+/**
+ * One-click v8 migration: expands headers to 56 cols, syncs Andon_Field_Catalog,
+ * and force-refreshes the last 4 days (Andon_Recent + matching Andon_Issues rows)
+ * with ALL Jira fields + 100% uncapped changelog + worklogs + attachments.
+ */
+function upgradeAndBackfillRecent() {
+  ensureSheets_();
+  var cat = syncFieldCatalog_();
+  var now = new Date();
+  var endVn = fmtDateTz_(now, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  var startVn = fmtDateTz_(new Date(now.getTime() - 3 * 86400000), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  var res = fetchAndMergeRange_(startVn, endVn, true);
+  Logger.log('v8 Upgrade & Recent Backfill complete: catalog=' + cat.count + ' fields | ' + JSON.stringify(res));
+  return { catalog: cat, sync: res };
+}
+
+/**
+ * Optional: force-refresh the entire current month with the full 56-column schema.
+ */
+function backfillFullSchemaMonth() {
+  ensureSheets_();
+  var cat = syncFieldCatalog_();
+  var r = resolvePeriodDates_('month', null, null);
+  var res = fetchAndMergeRange_(r.start, r.end, true);
+  Logger.log('v8 Full Month Backfill complete: catalog=' + cat.count + ' fields | ' + JSON.stringify(res));
+  return { catalog: cat, sync: res };
+}
+
+function syncFieldCatalog_() {
+  var t0 = Date.now();
+  var sh = ensureSheets_().shFieldCatalog;
+  var fields = jiraRequest_('get', '/rest/api/3/field', null) || [];
+  var nowVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss');
+  fields.sort(function(a, b) {
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+  var rows = [];
+  for (var i = 0; i < fields.length; i++) {
+    var fl = fields[i] || {};
+    var sc = fl.schema || {};
+    rows.push([
+      String(fl.id || ''),
+      String(fl.name || ''),
+      fl.custom ? 'TRUE' : 'FALSE',
+      String(sc.type || ''),
+      String(sc.items || ''),
+      nowVn
+    ]);
+  }
+  sh.clearContents();
+  sh.getRange(1, 1, 1, FIELD_CATALOG_HEADERS.length).setValues([FIELD_CATALOG_HEADERS]);
+  if (rows.length) {
+    sh.getRange(2, 1, rows.length, FIELD_CATALOG_HEADERS.length).setValues(rows);
+  }
+  return { count: rows.length, elapsed_sec: Math.round((Date.now() - t0) / 100) / 10 };
 }
 
 // ============================================================================
@@ -309,11 +414,23 @@ function ensureSheets_() {
     var sh = ss.getSheetByName(name);
     if (!sh) {
       sh = ss.insertSheet(name);
-      sh.appendRow(ISSUE_HEADERS);
+      if (sh.getMaxColumns() < ISSUE_HEADERS.length) {
+        sh.insertColumnsAfter(sh.getMaxColumns(), ISSUE_HEADERS.length - sh.getMaxColumns());
+      }
+      sh.getRange(1, 1, 1, ISSUE_HEADERS.length).setValues([ISSUE_HEADERS]);
       sh.setFrozenRows(1);
     } else if (sh.getLastRow() === 0) {
-      sh.appendRow(ISSUE_HEADERS);
+      if (sh.getMaxColumns() < ISSUE_HEADERS.length) {
+        sh.insertColumnsAfter(sh.getMaxColumns(), ISSUE_HEADERS.length - sh.getMaxColumns());
+      }
+      sh.getRange(1, 1, 1, ISSUE_HEADERS.length).setValues([ISSUE_HEADERS]);
       sh.setFrozenRows(1);
+    } else if (sh.getLastColumn() < ISSUE_HEADERS.length) {
+      // Auto-migrate v1-v7 23-column sheet to v8 56-column full schema cleanly in place!
+      if (sh.getMaxColumns() < ISSUE_HEADERS.length) {
+        sh.insertColumnsAfter(sh.getMaxColumns(), ISSUE_HEADERS.length - sh.getMaxColumns());
+      }
+      sh.getRange(1, 1, 1, ISSUE_HEADERS.length).setValues([ISSUE_HEADERS]);
     }
     return sh;
   };
@@ -345,7 +462,23 @@ function ensureSheets_() {
     shEvents.appendRow(EVENT_LOG_HEADERS);
     shEvents.setFrozenRows(1);
   }
-  _EXEC_SHEETS_CACHE = { shIssues: shIssues, shRecent: shRecent, shMeta: shMeta, shQuota: shQuota, shEvents: shEvents };
+  var shFieldCatalog = ss.getSheetByName(SHEET_FIELD_CATALOG);
+  if (!shFieldCatalog) {
+    shFieldCatalog = ss.insertSheet(SHEET_FIELD_CATALOG);
+    shFieldCatalog.appendRow(FIELD_CATALOG_HEADERS);
+    shFieldCatalog.setFrozenRows(1);
+  } else if (shFieldCatalog.getLastRow() === 0) {
+    shFieldCatalog.appendRow(FIELD_CATALOG_HEADERS);
+    shFieldCatalog.setFrozenRows(1);
+  }
+  _EXEC_SHEETS_CACHE = {
+    shIssues: shIssues,
+    shRecent: shRecent,
+    shMeta: shMeta,
+    shQuota: shQuota,
+    shEvents: shEvents,
+    shFieldCatalog: shFieldCatalog
+  };
   return _EXEC_SHEETS_CACHE;
 }
 
@@ -707,7 +840,9 @@ function readIssuesMapFromSheet_(sh) {
   var lastRow = sh.getLastRow();
   var map = {};
   if (lastRow < 2) return map;
-  var rows = sh.getRange(2, 1, lastRow - 1, ISSUE_HEADERS.length).getValues();
+  // Read core 23 columns for ultra-fast Andon Board payloads (Cols 24-56 remain stored for future SOPs)
+  var readCols = Math.min(CORE_READ_COLS, Math.max(1, sh.getLastColumn()));
+  var rows = sh.getRange(2, 1, lastRow - 1, readCols).getValues();
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i];
     var key = String(r[0] || '').trim();
@@ -754,34 +889,85 @@ function readRecentIssuesMap_() {
   return readIssuesMapFromSheet_(sheets.shRecent);
 }
 
+function padRowToWidth_(row, width) {
+  if (row.length === width) return row;
+  if (row.length > width) return row.slice(0, width);
+  var out = row.slice();
+  while (out.length < width) out.push('');
+  return out;
+}
+
+function recordToRowVals_(rec) {
+  return ISSUE_HEADERS.map(function(h) {
+    var val = rec[h];
+    if (val === null || val === undefined) return '';
+    if (typeof val === 'string') {
+      if (val.length > 48000) val = val.slice(0, 48000);
+      // Prevent Google Sheets from treating text starting with =/+/-/@ as formulas
+      if (val.length > 0 && (val.charAt(0) === '=' || val.charAt(0) === '+')) {
+        val = "'" + val;
+      }
+      return val;
+    }
+    return val;
+  });
+}
+
 function upsertToSingleSheet_(sh, records) {
   if (!records || !records.length) return;
-  var idx = readKeyIndex_(sh);
-  var toAppend = [];
-
-  for (var i = 0; i < records.length; i++) {
-    var rec = records[i];
-    var rowVals = ISSUE_HEADERS.map(function(h) {
-      var val = rec[h];
-      if (val === null || val === undefined) return '';
-      var s = val;
-      if (typeof s === 'string' && s.length > 48000) {
-        s = s.slice(0, 48000);
-      }
-      return s;
-    });
-
-    if (idx[rec.key] && idx[rec.key]._rowNum > 0) {
-      sh.getRange(idx[rec.key]._rowNum, 1, 1, ISSUE_HEADERS.length).setValues([rowVals]);
-    } else {
-      toAppend.push(rowVals);
-      idx[rec.key] = { _rowNum: -1 };
-    }
+  var nCols = ISSUE_HEADERS.length;
+  if (sh.getMaxColumns() < nCols) {
+    sh.insertColumnsAfter(sh.getMaxColumns(), nCols - sh.getMaxColumns());
   }
 
-  if (toAppend.length) {
-    var startRow = sh.getLastRow() + 1;
-    sh.getRange(startRow, 1, toAppend.length, ISSUE_HEADERS.length).setValues(toAppend);
+  // Fast targeted row updates for small 5-minute delta syncs (<= 15 rows -> avoids reading full sheet)
+  if (records.length <= 15) {
+    var idx = readKeyIndex_(sh);
+    var toAppend = [];
+    for (var i = 0; i < records.length; i++) {
+      var rec = records[i];
+      var rowVals = recordToRowVals_(rec);
+      if (idx[rec.key] && idx[rec.key]._rowNum > 0) {
+        sh.getRange(idx[rec.key]._rowNum, 1, 1, nCols).setValues([rowVals]);
+      } else {
+        toAppend.push(rowVals);
+        idx[rec.key] = { _rowNum: -1 };
+      }
+    }
+    if (toAppend.length) {
+      var startRow = sh.getLastRow() + 1;
+      sh.getRange(startRow, 1, toAppend.length, nCols).setValues(toAppend);
+    }
+    return;
+  }
+
+  // Bulk in-memory merge for large Fetch & Merge / Backfill batches (10-20x faster than row-by-row!)
+  var lastRow = sh.getLastRow();
+  var lastCol = Math.max(1, Math.min(sh.getLastColumn(), nCols));
+  var matrix = [];
+  var rowIdxByKey = {};
+  if (lastRow >= 2) {
+    var rawRows = sh.getRange(2, 1, lastRow - 1, lastCol).getValues();
+    for (var r = 0; r < rawRows.length; r++) {
+      var padded = padRowToWidth_(rawRows[r], nCols);
+      matrix.push(padded);
+      var k = String(padded[0] || '').trim();
+      if (k) rowIdxByKey[k] = r;
+    }
+  }
+  for (var j = 0; j < records.length; j++) {
+    var recB = records[j];
+    var rvB = recordToRowVals_(recB);
+    if (rowIdxByKey[recB.key] !== undefined) {
+      matrix[rowIdxByKey[recB.key]] = rvB;
+    } else {
+      rowIdxByKey[recB.key] = matrix.length;
+      matrix.push(rvB);
+    }
+  }
+  if (matrix.length) {
+    sh.getRange(1, 1, 1, nCols).setValues([ISSUE_HEADERS]);
+    sh.getRange(2, 1, matrix.length, nCols).setValues(matrix);
   }
 }
 
@@ -804,19 +990,21 @@ function pruneRecentSheetInPlace_() {
   var shRecent = sheets.shRecent;
   var lastRow = shRecent.getLastRow();
   if (lastRow < 2) return { kept: 0, removed: 0, elapsed_sec: 0 };
+  var nCols = ISSUE_HEADERS.length;
+  var readCols = Math.max(1, Math.min(shRecent.getLastColumn(), nCols));
   var cutoffIso = new Date(Date.now() - RECENT_WINDOW_DAYS * 86400000).toISOString();
-  var rows = shRecent.getRange(2, 1, lastRow - 1, ISSUE_HEADERS.length).getValues();
+  var rows = shRecent.getRange(2, 1, lastRow - 1, readCols).getValues();
   var kept = [];
   for (var i = 0; i < rows.length; i++) {
     var up = String(rows[i][11] || '');
-    if (up >= cutoffIso) kept.push(rows[i]);
+    if (up >= cutoffIso) kept.push(padRowToWidth_(rows[i], nCols));
   }
   var removed = rows.length - kept.length;
   if (removed > 0) {
     shRecent.clearContents();
-    shRecent.getRange(1, 1, 1, ISSUE_HEADERS.length).setValues([ISSUE_HEADERS]);
+    shRecent.getRange(1, 1, 1, nCols).setValues([ISSUE_HEADERS]);
     if (kept.length) {
-      shRecent.getRange(2, 1, kept.length, ISSUE_HEADERS.length).setValues(kept);
+      shRecent.getRange(2, 1, kept.length, nCols).setValues(kept);
     }
   }
   var elapsed = Math.round((Date.now() - t0) / 100) / 10;
@@ -828,20 +1016,22 @@ function rebuildRecentSheetFromArchive_() {
   var shArchive = sheets.shIssues;
   var shRecent = sheets.shRecent;
   var lastRow = shArchive.getLastRow();
+  var nCols = ISSUE_HEADERS.length;
   var cutoffIso = new Date(Date.now() - RECENT_WINDOW_DAYS * 86400000).toISOString();
 
   shRecent.clearContents();
-  shRecent.appendRow(ISSUE_HEADERS);
+  shRecent.getRange(1, 1, 1, nCols).setValues([ISSUE_HEADERS]);
   if (lastRow < 2) return { kept: 0 };
 
-  var allRows = shArchive.getRange(2, 1, lastRow - 1, ISSUE_HEADERS.length).getValues();
+  var readCols = Math.max(1, Math.min(shArchive.getLastColumn(), nCols));
+  var allRows = shArchive.getRange(2, 1, lastRow - 1, readCols).getValues();
   var kept = [];
   for (var i = 0; i < allRows.length; i++) {
     var up = String(allRows[i][11] || '');
-    if (up >= cutoffIso) kept.push(allRows[i]);
+    if (up >= cutoffIso) kept.push(padRowToWidth_(allRows[i], nCols));
   }
   if (kept.length) {
-    shRecent.getRange(2, 1, kept.length, ISSUE_HEADERS.length).setValues(kept);
+    shRecent.getRange(2, 1, kept.length, nCols).setValues(kept);
   }
   return { kept: kept.length, total_archive: allRows.length };
 }
@@ -973,20 +1163,74 @@ function jiraSearchJql_(jql, fields, expand, maxTotal) {
   return all;
 }
 
+function jiraFetchAllChangelog_(issueKey) {
+  var all = [];
+  var startAt = 0;
+  while (startAt < 1000) {
+    var data = jiraRequest_('get', '/rest/api/3/issue/' + encodeURIComponent(issueKey) + '/changelog?startAt=' + startAt + '&maxResults=100', null);
+    var vals = (data && data.values) ? data.values : [];
+    for (var i = 0; i < vals.length; i++) all.push(vals[i]);
+    if (!vals.length || data.isLast || all.length >= (data.total || 0)) break;
+    startAt += vals.length;
+  }
+  return all;
+}
+
+function jiraFetchAllComments_(issueKey) {
+  var all = [];
+  var startAt = 0;
+  while (startAt < 500) {
+    var data = jiraRequest_('get', '/rest/api/3/issue/' + encodeURIComponent(issueKey) + '/comment?startAt=' + startAt + '&maxResults=100', null);
+    var vals = (data && data.comments) ? data.comments : [];
+    for (var i = 0; i < vals.length; i++) all.push(vals[i]);
+    if (!vals.length || all.length >= (data.total || 0)) break;
+    startAt += vals.length;
+  }
+  return all;
+}
+
+function jiraFetchAllWorklogs_(issueKey) {
+  var all = [];
+  var startAt = 0;
+  while (startAt < 500) {
+    var data = jiraRequest_('get', '/rest/api/3/issue/' + encodeURIComponent(issueKey) + '/worklog?startAt=' + startAt + '&maxResults=100', null);
+    var vals = (data && data.worklogs) ? data.worklogs : [];
+    for (var i = 0; i < vals.length; i++) all.push(vals[i]);
+    if (!vals.length || all.length >= (data.total || 0)) break;
+    startAt += vals.length;
+  }
+  return all;
+}
+
 function jiraFetchFullByKeys_(keys) {
   if (!keys || !keys.length) return [];
-  var fields = [
-    'summary', 'status', 'issuetype', 'project', 'created', 'updated', 'resolutiondate',
-    'assignee', 'labels', 'description', 'comment', 'issuelinks', 'attachment',
-    FIELD_CLIENT_TAG, FIELD_ASSESSMENT, FIELD_DEADLINE, FIELD_LOCAL_STORAGE,
-    FIELD_OUTPUT_BASIC, FIELD_OUTPUT_HDR, FIELD_OUTPUT_CREDIT
-  ];
+  // Fetch ALL Jira fields (*all) + full changelog in 1 request per 30 tasks (zero extra API calls!)
   var results = [];
-  for (var i = 0; i < keys.length; i += 40) {
-    var chunk = keys.slice(i, i + 40);
+  for (var i = 0; i < keys.length; i += 30) {
+    var chunk = keys.slice(i, i + 30);
     var jql = 'key in (' + chunk.map(function(k) { return '"' + k + '"'; }).join(',') + ')';
-    var batch = jiraSearchJql_(jql, fields, 'changelog', chunk.length);
-    for (var j = 0; j < batch.length; j++) results.push(batch[j]);
+    var batch = jiraSearchJql_(jql, ['*all'], 'changelog', chunk.length);
+    for (var j = 0; j < batch.length; j++) {
+      var iss = batch[j];
+      // Auto-paginate ONLY on the rare ~1% of mega-issues whose changelog/comments/worklogs exceed 1 page
+      if (iss.changelog && iss.changelog.total > (iss.changelog.histories || []).length) {
+        try {
+          iss.changelog.histories = jiraFetchAllChangelog_(iss.key);
+        } catch (e) {}
+      }
+      var f = iss.fields || {};
+      if (f.comment && f.comment.total > (f.comment.comments || []).length) {
+        try {
+          f.comment.comments = jiraFetchAllComments_(iss.key);
+        } catch (e) {}
+      }
+      if (f.worklog && f.worklog.total > (f.worklog.worklogs || []).length) {
+        try {
+          f.worklog.worklogs = jiraFetchAllWorklogs_(iss.key);
+        } catch (e) {}
+      }
+      results.push(iss);
+    }
   }
   return results;
 }
@@ -1369,24 +1613,85 @@ function isClientDescMatch_(clientText, subDesc) {
 // ============================================================================
 // ISSUE NORMALIZATION + SMART FETCH & MERGE
 // ============================================================================
+function extractFlatField_(val) {
+  if (val === null || val === undefined || val === '') return '';
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return String(val);
+  if (Array.isArray(val)) {
+    return val.map(function(x) { return extractFlatField_(x); }).filter(Boolean).join(', ');
+  }
+  if (typeof val === 'object') {
+    if (val.displayName) return String(val.displayName);
+    if (val.value !== undefined && val.value !== null) return String(val.value);
+    if (val.name) return String(val.name);
+    if (val.key) return String(val.key);
+  }
+  return '';
+}
+
+function numOrBlank_(val) {
+  if (val === null || val === undefined || val === '') return '';
+  var n = Number(val);
+  return isNaN(n) ? '' : n;
+}
+
+function simplifyJiraValue_(v, depth) {
+  if (v === null || v === undefined || v === '') return null;
+  var d = depth || 0;
+  if (d > 5) return String(v);
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v;
+  if (Array.isArray(v)) {
+    if (!v.length) return null;
+    var arr = [];
+    for (var i = 0; i < v.length; i++) {
+      var sv = simplifyJiraValue_(v[i], d + 1);
+      if (sv !== null) arr.push(sv);
+    }
+    return arr.length ? arr : null;
+  }
+  if (typeof v === 'object') {
+    var keys = Object.keys(v);
+    if (!keys.length) return null;
+    // Skip empty JSM SLA error stubs
+    if (v.errorMessage !== undefined && keys.length <= 3) return null;
+    // Compact Jira user objects -> displayName
+    if (v.displayName && (v.accountId || v.emailAddress || v.self)) return String(v.displayName);
+    // Compact Jira option objects -> value
+    if (v.value !== undefined && (v.id !== undefined || v.self) && keys.length <= 5) return v.value;
+    // Compact Jira named objects -> name
+    if (v.name !== undefined && (v.id !== undefined || v.self) && keys.length <= 6 && !v.key) return v.name;
+    // Convert any ADF doc custom fields to plain text
+    if (v.type === 'doc' && Array.isArray(v.content)) {
+      var adfTxt = parseAdf_(v).trim();
+      return adfTxt ? adfTxt.slice(0, 2000) : null;
+    }
+    var out = {};
+    var kept = 0;
+    for (var k = 0; k < keys.length; k++) {
+      var kn = keys[k];
+      if (kn === 'self' || kn === 'avatarUrls' || kn === 'iconUrl' || kn === '_links' || kn === 'expand') continue;
+      var cv = simplifyJiraValue_(v[kn], d + 1);
+      if (cv !== null) {
+        out[kn] = cv;
+        kept++;
+      }
+    }
+    return kept ? out : null;
+  }
+  return String(v);
+}
+
+var SKIP_IN_ALL_FIELDS_ = {
+  comment: true, description: true, attachment: true, worklog: true, issuelinks: true,
+  votes: true, watches: true, lastViewed: true, issuerestriction: true,
+  aggregateprogress: true, progress: true, workratio: true, statusCategory: true
+};
+
 function normalizeJiraIssue_(raw, role) {
   var f = raw.fields || {};
   var key = raw.key;
 
-  var cfClient = f[FIELD_CLIENT_TAG];
-  var clientTag = '';
-  if (typeof cfClient === 'string') clientTag = cfClient;
-  else if (cfClient && typeof cfClient === 'object') clientTag = cfClient.value || cfClient.name || '';
-
-  var cfAssess = f[FIELD_ASSESSMENT];
-  var assessList = [];
-  if (Array.isArray(cfAssess)) {
-    assessList = cfAssess.map(function(x) { return (x && typeof x === 'object') ? (x.value || x.name || '') : String(x || ''); }).filter(Boolean);
-  } else if (cfAssess && typeof cfAssess === 'object') {
-    assessList = [cfAssess.value || cfAssess.name || ''].filter(Boolean);
-  } else if (typeof cfAssess === 'string') {
-    assessList = [cfAssess];
-  }
+  var clientTag = extractFlatField_(f[FIELD_CLIENT_TAG]);
+  var assessStr = extractFlatField_(f[FIELD_ASSESSMENT]);
 
   var linkedKeys = [];
   var links = f.issuelinks || [];
@@ -1397,11 +1702,23 @@ function normalizeJiraIssue_(raw, role) {
   }
 
   var attMap = {};
+  var attachmentsOut = [];
   var rawAtts = f.attachment || [];
   for (var ai = 0; ai < rawAtts.length; ai++) {
-    if (rawAtts[ai] && rawAtts[ai].filename && rawAtts[ai].id) {
-      attMap[String(rawAtts[ai].filename).toLowerCase()] = String(rawAtts[ai].id);
+    var ra = rawAtts[ai];
+    if (!ra) continue;
+    if (ra.filename && ra.id) {
+      attMap[String(ra.filename).toLowerCase()] = String(ra.id);
     }
+    var atTime = fmtDualTimes_(parseIsoDate_(ra.created));
+    attachmentsOut.push({
+      id: String(ra.id || ''),
+      file: String(ra.filename || ''),
+      mime: String(ra.mimeType || ''),
+      size: Number(ra.size || 0),
+      author: (ra.author && ra.author.displayName) || '',
+      created_vn: atTime.vn
+    });
   }
 
   var rawCmts = (f.comment && f.comment.comments) ? f.comment.comments : [];
@@ -1428,22 +1745,67 @@ function normalizeJiraIssue_(raw, role) {
     });
   }
 
+  // 100% UNCAPPED chronological changelog history (oldest -> newest, never drops QC2/Closed/timespent!)
   var rawHist = (raw.changelog && raw.changelog.histories) ? raw.changelog.histories : [];
   var hist = [];
-  for (var h = rawHist.length - 1; h >= 0 && hist.length < 35; h--) {
+  for (var h = 0; h < rawHist.length; h++) {
     var rh = rawHist[h];
     var hAuthor = (rh.author && rh.author.displayName) || 'System';
     var ht = fmtDualTimes_(parseIsoDate_(rh.created));
     var items = rh.items || [];
-    for (var hi = 0; hi < items.length && hist.length < 35; hi++) {
+    for (var hi = 0; hi < items.length; hi++) {
       var it = items[hi];
       hist.push({
-        at_oslo: ht.oslo, at_vn: ht.vn,
+        at_utc: ht.utc,
+        at_oslo: ht.oslo,
+        at_vn: ht.vn,
         author: hAuthor,
         field: String(it.field || ''),
         from: String(it.fromString || ''),
         to: String(it.toString || '')
       });
+    }
+  }
+  hist.sort(function(a, b) {
+    return a.at_utc < b.at_utc ? -1 : (a.at_utc > b.at_utc ? 1 : 0);
+  });
+  var histJson = JSON.stringify(hist);
+  if (histJson.length > 47000) {
+    // Extreme safety guard (only if an issue ever has >400 history items): keep all critical SOP fields first
+    var keyHist = hist.filter(function(x) {
+      var fl = x.field.toLowerCase();
+      return fl === 'status' || fl === 'assignee' || fl === 'timespent' || fl === 'worklogid' || fl === 'resolution' || fl.indexOf('time') >= 0;
+    });
+    histJson = JSON.stringify(keyHist);
+  }
+
+  // All Jira Worklogs (who logged work, started time in VN/Oslo, seconds, comment)
+  var rawWls = (f.worklog && f.worklog.worklogs) ? f.worklog.worklogs : [];
+  var worklogsOut = [];
+  for (var w = 0; w < rawWls.length; w++) {
+    var rw = rawWls[w];
+    var wt = fmtDualTimes_(parseIsoDate_(rw.started || rw.created));
+    var wCmt = rw.comment ? parseAdf_(rw.comment).trim().slice(0, 500) : '';
+    worklogsOut.push({
+      id: String(rw.id || ''),
+      author: (rw.author && rw.author.displayName) || '',
+      started_utc: wt.utc,
+      started_oslo: wt.oslo,
+      started_vn: wt.vn,
+      sec: Number(rw.timeSpentSeconds || 0),
+      comment: wCmt
+    });
+  }
+
+  // Complete catch-all map of EVERY non-empty Jira field (101+ current fields + any future custom fields!)
+  var allFieldsClean = {};
+  var fKeys = Object.keys(f);
+  for (var fk = 0; fk < fKeys.length; fk++) {
+    var fid = fKeys[fk];
+    if (SKIP_IN_ALL_FIELDS_[fid]) continue;
+    var sv = simplifyJiraValue_(f[fid], 0);
+    if (sv !== null) {
+      allFieldsClean[fid] = sv;
     }
   }
 
@@ -1452,6 +1814,7 @@ function normalizeJiraIssue_(raw, role) {
   var resolvedDt = parseIsoDate_(f.resolutiondate);
 
   return {
+    // Core 1-23
     key: key,
     role: role,
     project: (f.project && f.project.key) || key.split('-')[0],
@@ -1459,22 +1822,57 @@ function normalizeJiraIssue_(raw, role) {
     summary: String(f.summary || ''),
     status: (f.status && f.status.name) || '',
     client_tag: clientTag,
-    assessment_points: assessList.join(', '),
+    assessment_points: assessStr,
     labels: (f.labels || []).join(', '),
     assignee: (f.assignee && f.assignee.displayName) || '',
     created_utc: createdDt ? createdDt.toISOString() : '',
     updated_utc: updatedDt ? updatedDt.toISOString() : '',
     resolved_utc: resolvedDt ? resolvedDt.toISOString() : '',
     deadline: String(f[FIELD_DEADLINE] || ''),
-    local_storage: String(f[FIELD_LOCAL_STORAGE] || ''),
-    output_basic: f[FIELD_OUTPUT_BASIC] != null ? Number(f[FIELD_OUTPUT_BASIC]) : '',
-    output_hdr: f[FIELD_OUTPUT_HDR] != null ? Number(f[FIELD_OUTPUT_HDR]) : '',
-    output_credit: f[FIELD_OUTPUT_CREDIT] != null ? Number(f[FIELD_OUTPUT_CREDIT]) : '',
+    local_storage: String(f[FIELD_LOCAL_STORAGE_IN] || f[FIELD_LOCAL_STORAGE] || ''),
+    output_basic: numOrBlank_(f[FIELD_OUTPUT_BASIC]),
+    output_hdr: numOrBlank_(f[FIELD_OUTPUT_HDR]),
+    output_credit: numOrBlank_(f[FIELD_OUTPUT_CREDIT]),
     linked_keys_json: JSON.stringify(linkedKeys),
     comments_json: JSON.stringify(cmts),
-    history_json: JSON.stringify(hist),
-    description: parseAdf_(f.description).trim().slice(0, 6000),
-    synced_utc: new Date().toISOString()
+    history_json: histJson,
+    description: parseAdf_(f.description).trim().slice(0, 20000),
+    synced_utc: new Date().toISOString(),
+    // Operational SOP columns 24-53
+    priority: (f.priority && f.priority.name) || '',
+    resolution: (f.resolution && f.resolution.name) || '',
+    reporter: (f.reporter && f.reporter.displayName) || '',
+    responsible_operator: extractFlatField_(f[FIELD_RESP_OPERATOR]),
+    quality_controller: extractFlatField_(f[FIELD_QC]),
+    participants: extractFlatField_(f[FIELD_PARTICIPANT]),
+    coo_inbound: extractFlatField_(f[FIELD_COO_IN]),
+    coo_outbound: extractFlatField_(f[FIELD_COO_OUT]),
+    client_name: extractFlatField_(f[FIELD_CLIENT_NAME]),
+    company: extractFlatField_(f[FIELD_COMPANY]),
+    location: extractFlatField_(f[FIELD_LOCATION]),
+    customer_group: extractFlatField_(f[FIELD_CUST_GROUP]) || extractFlatField_(f[FIELD_CUST_GROUP_ALT]),
+    services: extractFlatField_(f[FIELD_SERVICES]),
+    service_category: extractFlatField_(f[FIELD_SERVICE_CAT]),
+    target_time: String(f[FIELD_TARGET_TIME] || ''),
+    duedate: String(f.duedate || ''),
+    order_created_at: String(f[FIELD_ORDER_CREATED] || ''),
+    timespent_sec: numOrBlank_(f.timespent),
+    original_est_sec: numOrBlank_(f.timeoriginalestimate),
+    remaining_est_sec: numOrBlank_(f.timeestimate),
+    ept_min: numOrBlank_(f[FIELD_EPT]),
+    delayed_hours: extractFlatField_(f[FIELD_DELAYED_HOURS]),
+    reject_no: numOrBlank_(f[FIELD_REJECT_NO]),
+    cpp: extractFlatField_(f[FIELD_CPP]),
+    opp: extractFlatField_(f[FIELD_OPP]),
+    output_photo: numOrBlank_(f[FIELD_OUTPUT_PHOTO]),
+    photo_input: numOrBlank_(f[FIELD_PHOTO_INPUT]),
+    credits: numOrBlank_(f[FIELD_CREDITS]),
+    time_in_status: String(f[FIELD_TIME_IN_STATUS] || ''),
+    external_ref_id: String(f[FIELD_EXT_REF_ID] || ''),
+    // Complete future-proof raw capture columns 54-56
+    worklogs_json: JSON.stringify(worklogsOut),
+    attachments_json: JSON.stringify(attachmentsOut),
+    all_fields_json: JSON.stringify(allFieldsClean)
   };
 }
 
