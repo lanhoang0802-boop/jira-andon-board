@@ -723,52 +723,62 @@ function renderOverviewCards() {
 
     const warnCount = card.warning_count ?? 0;
     const compactSq = s => String(s || '').replace(/\s*([<>≤≥])\s*/g, '$1').trim();
+    const shortTarget = String(card.target_label || '')
+      .replace(/\s*min\s*\/\s*out/i, 'm/o')
+      .replace(/\s*min\b/i, 'm')
+      .replace(/\s+/g, '');
+    const shortSub = String(card.subtitle || '')
+      .replace(/^Avg of\s+/i, '')
+      .replace(/\s+comments$/i, '')
+      .replace(/\s+assessment tables$/i, '')
+      .replace(/^Avg per output\s*\(([^)]+)\)/i, '$1')
+      .replace(/\s+subtasks$/i, '')
+      .trim();
     const isPeekLocked = STATE.peekCardId === card.id;
     const peekCls = isPeekLocked ? 'is-peek-full is-peek-locked' : '';
 
     return `
       <article class="metric-card ${col.fgClass} ${stateCls} ${peekCls}" data-card-id="${esc(card.id)}" style="${cardStyle}" oncontextmenu="return false;">
         <button class="mc-peek-close" type="button" title="Collapse full preview" onclick="event.stopPropagation(); closeCardPeek();">✕</button>
-        <div class="mc-top">
-          <div class="mc-title-group">
-            <span class="mc-slot">${slotNum}</span>
-            <div class="mc-title-col">
-              <h2 class="mc-title">${esc(card.title)}</h2>
-              <span class="mc-target">Target ${esc(card.target_label)}</span>
+        <div class="kc-left">
+          <h2 class="mc-title"><span class="mc-slot">${slotNum}</span> ${esc(card.title)}</h2>
+          <div class="kc-pct-row">
+            <span class="mc-pct-val" title="On-time SLA rate: ${pct}%">${pct}%</span>
+            <span class="mc-target" title="Target ${esc(card.target_label)}">${esc(shortTarget)}</span>
+          </div>
+        </div>
+
+        <div class="kc-right">
+          <div class="kc-avg-row">
+            <div class="mc-avg-val" title="${esc(card.subtitle)}">${esc(card.avg_fmt)}</div>
+            <div class="mc-avg-sub" title="${esc(card.subtitle)}">${esc(shortSub)}</div>
+          </div>
+
+          <div class="tri-tray" title="Click any keycap: Red = Over SLA · Yellow = At Risk · Green = On-Time · Blue = On-Going">
+            <div class="tri-sq sq-over ${card.over_count === 0 ? 'is-zero' : ''}"
+                 title="${esc(card.over_label)} (Finished > SLA): ${card.over_count} case${card.over_count === 1 ? '' : 's'}"
+                 onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'over')">
+              <b>${card.over_count}</b>
+              <span class="sq-lbl">${esc(compactSq(card.over_label))}</span>
             </div>
-          </div>
-          <span class="mc-pct-pill" title="On-time SLA rate: ${pct}%">${pct}%</span>
-        </div>
-
-        <div class="mc-mid">
-          <div class="mc-avg-val">${esc(card.avg_fmt)}</div>
-          <div class="mc-avg-sub">${esc(card.subtitle)}</div>
-        </div>
-
-        <div class="tri-tray" title="Click any colored square: Red = Over SLA · Yellow = At Risk · Green = On-Time · Blue = On-Going">
-          <div class="tri-sq sq-over ${card.over_count === 0 ? 'is-zero' : ''}"
-               title="${esc(card.over_label)} (Finished > SLA): ${card.over_count} case${card.over_count === 1 ? '' : 's'}"
-               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'over')">
-            <b>${card.over_count}</b>
-            <span class="sq-lbl">${esc(compactSq(card.over_label))}</span>
-          </div>
-          <div class="tri-sq sq-warn ${warnCount > 0 ? 'has-active' : 'is-zero'}"
-               title="${esc(card.warning_label || 'At Risk')} (In-Progress — Act Now!): ${warnCount} case${warnCount === 1 ? '' : 's'}"
-               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'warning')">
-            <b>${warnCount}</b>
-            <span class="sq-lbl">Risk</span>
-          </div>
-          <div class="tri-sq sq-ok ${card.within_count === 0 ? 'is-zero' : ''}"
-               title="${esc(card.within_label)} (Finished ≤ SLA): ${card.within_count} case${card.within_count === 1 ? '' : 's'}"
-               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'within')">
-            <b>${card.within_count}</b>
-            <span class="sq-lbl">${esc(compactSq(card.within_label))}</span>
-          </div>
-          <div class="tri-sq sq-wip ${card.ongoing_count === 0 ? 'is-zero' : ''}"
-               title="${esc(card.ongoing_label)} (In-Progress Safe): ${card.ongoing_count} case${card.ongoing_count === 1 ? '' : 's'}"
-               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'ongoing')">
-            <b>${card.ongoing_count}</b>
-            <span class="sq-lbl">WIP</span>
+            <div class="tri-sq sq-warn ${warnCount > 0 ? 'has-active' : 'is-zero'}"
+                 title="${esc(card.warning_label || 'At Risk')} (In-Progress — Act Now!): ${warnCount} case${warnCount === 1 ? '' : 's'}"
+                 onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'warning')">
+              <b>${warnCount}</b>
+              <span class="sq-lbl">Risk</span>
+            </div>
+            <div class="tri-sq sq-ok ${card.within_count === 0 ? 'is-zero' : ''}"
+                 title="${esc(card.within_label)} (Finished ≤ SLA): ${card.within_count} case${card.within_count === 1 ? '' : 's'}"
+                 onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'within')">
+              <b>${card.within_count}</b>
+              <span class="sq-lbl">${esc(compactSq(card.within_label))}</span>
+            </div>
+            <div class="tri-sq sq-wip ${card.ongoing_count === 0 ? 'is-zero' : ''}"
+                 title="${esc(card.ongoing_label)} (In-Progress Safe): ${card.ongoing_count} case${card.ongoing_count === 1 ? '' : 's'}"
+                 onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'ongoing')">
+              <b>${card.ongoing_count}</b>
+              <span class="sq-lbl">WIP</span>
+            </div>
           </div>
         </div>
       </article>
@@ -779,25 +789,24 @@ function renderOverviewCards() {
   const standbyHtml = cards.length === 3
     ? `
       <article class="metric-card is-standby" title="Reserved slot for the next KPI you decide to track">
-        <div class="mc-top">
-          <div class="mc-title-group">
-            <span class="mc-slot">04</span>
-            <div class="mc-title-col">
-              <h2 class="mc-title">Next KPI Slot</h2>
-              <span class="mc-target">Standby</span>
-            </div>
+        <div class="kc-left">
+          <h2 class="mc-title"><span class="mc-slot">04</span> Next KPI Slot</h2>
+          <div class="kc-pct-row">
+            <span class="mc-pct-val">—</span>
+            <span class="mc-target">Standby</span>
           </div>
-          <span class="mc-pct-pill">—</span>
         </div>
-        <div class="mc-mid">
-          <div class="mc-avg-val">—</div>
-          <div class="mc-avg-sub">Ready for 4th metric</div>
-        </div>
-        <div class="tri-tray is-standby-tray">
-          <div class="tri-sq is-off-sq"><b>—</b></div>
-          <div class="tri-sq is-off-sq"><b>—</b></div>
-          <div class="tri-sq is-off-sq"><b>—</b></div>
-          <div class="tri-sq is-off-sq"><b>—</b></div>
+        <div class="kc-right">
+          <div class="kc-avg-row">
+            <div class="mc-avg-val">—</div>
+            <div class="mc-avg-sub">Ready</div>
+          </div>
+          <div class="tri-tray is-standby-tray">
+            <div class="tri-sq is-off-sq"><b>—</b></div>
+            <div class="tri-sq is-off-sq"><b>—</b></div>
+            <div class="tri-sq is-off-sq"><b>—</b></div>
+            <div class="tri-sq is-off-sq"><b>—</b></div>
+          </div>
         </div>
       </article>
     `
@@ -872,7 +881,7 @@ function bindOverviewCardPeekHandlers() {
       }
     };
 
-    const hasHiddenCardInfo = () => window.matchMedia('(max-width: 767px)').matches;
+    const hasHiddenCardInfo = () => window.matchMedia('(max-width: 599px)').matches;
 
     // Hover fill ONLY when card has hidden info (compact mobile/narrow view)
     cardEl.addEventListener('pointerenter', (e) => {
