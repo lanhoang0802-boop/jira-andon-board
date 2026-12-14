@@ -326,8 +326,8 @@ function cleanTextForCsv(raw) {
     const names = String(list).split(',').map(x => x.split('|')[0].trim()).filter(Boolean);
     return `[Image: ${names.join(', ')}]`;
   });
-  // Clean markdown table borders and <br> tags into neat readable lines for Excel cells
-  s = s.replace(/<br\s*\/?>/gi, '; ');
+  // Clean markdown table borders, HTML pipe entities, and <br> tags into neat readable lines for Excel cells
+  s = s.replace(/&#124;/g, '|').replace(/<br\s*\/?>/gi, '; ');
   s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
   s = s.replace(/^\s*\|\s*(?:---+\s*\|)+\s*$/gm, '');
   s = s.replace(/^\s*\|\s*/gm, '').replace(/\s*\|\s*$/gm, '').replace(/\s*\|\s*/g, ' | ');
@@ -415,26 +415,39 @@ function exportCsv() {
         ).join('\n---\n')
       : cleanTextForCsv(c.client_comment_snippet || '');
 
-    const replyTimeFmt = c.reply_bucket === 'no_reply_closed'
-      ? 'Closed · No Reply'
-      : (lv.replySec != null ? fmtSec(lv.replySec) + (!c.c_reply_done ? ' (live)' : '') : '—');
+    const replyTimeFmt = c.reply_bucket === 'none'
+      ? ''
+      : (c.reply_bucket === 'no_reply_closed'
+          ? 'Closed · No Reply'
+          : (lv.replySec != null ? fmtSec(lv.replySec) + (!c.c_reply_done ? ' (live)' : '') : ''));
+    const hasQs = c.qs_done || c.qs_bucket !== 'none';
     const qsTimeFmt = c.qs_bucket === 'none'
-      ? '—'
-      : (lv.qsSec != null ? fmtSec(lv.qsSec) + (!c.qs_done ? ' (live)' : '') : '—');
+      ? ''
+      : (lv.qsSec != null ? fmtSec(lv.qsSec) + (!c.qs_done ? ' (live)' : '') : '');
+    const qsWallVal = hasQs ? (c.qs_wall_fmt || '') : '';
+    const qsAuthorVal = c.qs_done
+      ? (c.qs_author || '')
+      : (c.qs_bucket !== 'none' ? 'Pending QS' : '');
     const fixTimeFmt = c.fix_bucket === 'none'
-      ? '—'
-      : (lv.fixSec != null ? fmtSec(lv.fixSec) + (!c.fix_done ? ' (live)' : '') : '—');
+      ? ''
+      : (lv.fixSec != null ? fmtSec(lv.fixSec) + (!c.fix_done ? ' (live)' : '') : '');
     const fixSpeedFmt = c.fix_bucket === 'none'
-      ? '—'
-      : (lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' + (!c.fix_done ? ' (live)' : '') : '—');
+      ? ''
+      : (lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' + (!c.fix_done ? ' (live)' : '') : '');
 
     const outSrcLabel = c.output_source === 'jira_fields' ? 'Jira Photo Fields'
                       : (c.output_source === 'qs_est' ? 'QS Table Estimate' : '');
+    const linkMetric = isFilteredDetails
+      ? STATE.activeMetric
+      : (c.reply_bucket !== 'none' ? 'client_reply' : (c.fix_bucket !== 'none' ? 'fixing_speed' : 'qs_assessment'));
+    const linkBucket = isFilteredDetails
+      ? STATE.activeBucket
+      : (linkMetric === 'client_reply' && c.reply_bucket === 'no_reply_closed' ? 'no_reply_closed' : 'all');
     const deepHash = buildDeepLinkHash({
       view: 'details',
-      metric: isFilteredDetails ? STATE.activeMetric : 'client_reply',
-      bucket: isFilteredDetails ? STATE.activeBucket : 'all',
-      focusKey: c.task_id
+      metric: linkMetric,
+      bucket: linkBucket,
+      focusKey: c.case_id || c.task_id
     });
 
     lines.push([
@@ -442,7 +455,7 @@ function exportCsv() {
       c.client_comment_date_vn || '',
       c.task_id || '',
       c.subtask_id && c.subtask_id !== '—' ? c.subtask_id : '',
-      c.client_tag || '',
+      c.client_tag && c.client_tag !== '—' ? c.client_tag : '',
       cleanTextForCsv(c.summary || ''),
       c.status || '',
       c.subtask_status && c.subtask_status !== '—' ? c.subtask_status : '',
@@ -451,7 +464,7 @@ function exportCsv() {
 
       fmtBucketForCsv(c.reply_bucket, 'reply'),
       replyTimeFmt,
-      c.reply_bucket === 'no_reply_closed' ? '' : secToMinNum(lv.replySec),
+      (c.reply_bucket === 'none' || c.reply_bucket === 'no_reply_closed') ? '' : secToMinNum(lv.replySec),
       c.client_comment_vn || '',
       c.client_comment_oslo || '',
       c.client_comment_author || '',
@@ -464,9 +477,9 @@ function exportCsv() {
       fmtBucketForCsv(c.qs_bucket, 'qs'),
       qsTimeFmt,
       c.qs_bucket === 'none' ? '' : secToMinNum(lv.qsSec),
-      c.qs_wall_fmt || '',
+      qsWallVal,
       c.qs_vn || '',
-      c.qs_author && c.qs_author !== 'Pending QS' ? c.qs_author : (c.qs_done ? '' : 'Pending QS'),
+      qsAuthorVal,
       cleanTextForCsv(qt.rejection_type || ''),
       cleanTextForCsv(qt.quantity_raw || ''),
       cleanTextForCsv(qt.et || ''),
