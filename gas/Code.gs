@@ -402,9 +402,13 @@ function withSyncLock_(fn) {
 // ============================================================================
 // GOOGLE SHEET STORAGE LAYER
 // ============================================================================
+var _EXEC_MAIN_SS = null;
+
 function getSpreadsheet_() {
+  if (_EXEC_MAIN_SS) return _EXEC_MAIN_SS;
   var cfg = getConfig_();
-  return SpreadsheetApp.openById(cfg.ssId);
+  _EXEC_MAIN_SS = SpreadsheetApp.openById(cfg.ssId);
+  return _EXEC_MAIN_SS;
 }
 
 function ensureSheets_() {
@@ -654,7 +658,7 @@ function cachePutChunkedJson_(baseKey, obj, ttlSec) {
       return true;
     }
     var n = Math.ceil(str.length / CHUNK);
-    if (n > 12) return false; // Guard extreme custom ranges (>1 MB)
+    if (n > 18) return false; // Guard extreme custom ranges (>1.5 MB)
     var map = {};
     map[baseKey + '#n'] = String(n);
     for (var i = 0; i < n; i++) {
@@ -673,7 +677,7 @@ function cacheGetChunkedJson_(baseKey) {
     var nStr = c.get(baseKey + '#n');
     if (!nStr) return null;
     var n = parseInt(nStr, 10);
-    if (!n || n < 1 || n > 12) return null;
+    if (!n || n < 1 || n > 18) return null;
     var keys = [];
     for (var i = 0; i < n; i++) keys.push(baseKey + '#' + i);
     var parts = c.getAll(keys);
@@ -1683,7 +1687,19 @@ function simplifyJiraValue_(v, depth) {
 var SKIP_IN_ALL_FIELDS_ = {
   comment: true, description: true, attachment: true, worklog: true, issuelinks: true,
   votes: true, watches: true, lastViewed: true, issuerestriction: true,
-  aggregateprogress: true, progress: true, workratio: true, statusCategory: true
+  aggregateprogress: true, progress: true, workratio: true, statusCategory: true,
+  // Already stored in dedicated columns 1-53 (keeps all_fields_json ~50% smaller with zero data loss!)
+  project: true, issuetype: true, summary: true, status: true, labels: true, assignee: true,
+  created: true, updated: true, resolutiondate: true, priority: true, resolution: true, reporter: true,
+  duedate: true, timespent: true, timeoriginalestimate: true, timeestimate: true,
+  customfield_10602: true, customfield_14300: true, customfield_10701: true, customfield_11402: true,
+  customfield_13400: true, customfield_15652: true, customfield_15653: true, customfield_11502: true,
+  customfield_10300: true, customfield_10800: true, customfield_11300: true, customfield_14302: true,
+  customfield_14600: true, customfield_14900: true, customfield_15300: true, customfield_15301: true,
+  customfield_15400: true, customfield_15663: true, customfield_15664: true, customfield_15667: true,
+  customfield_15668: true, customfield_15678: true, customfield_15680: true, customfield_15682: true,
+  customfield_15694: true, customfield_15713: true, customfield_15714: true, customfield_15715: true,
+  customfield_15716: true, customfield_15717: true, customfield_15721: true, customfield_15722: true
 };
 
 function normalizeJiraIssue_(raw, role) {
@@ -2032,16 +2048,104 @@ function syncRecentDelta_(lookbackMin) {
   return { ok: true, fetched_main: fetchedMain.length, fetched_sub: fetchedSub.length, elapsed_sec: elapsed };
 }
 
+var _EXEC_ARCHIVE_SS_CACHE = {};
+
+function monthsInRange_(startVn, endVn) {
+  var sp = String(startVn || '').slice(0, 7).split('-');
+  var ep = String(endVn || '').slice(0, 7).split('-');
+  if (sp.length < 2 || ep.length < 2) return [];
+  var y = Number(sp[0]), m = Number(sp[1]);
+  var ey = Number(ep[0]), em = Number(ep[1]);
+  var out = [];
+  var guard = 0;
+  while ((y < ey || (y === ey && m <= em)) && guard < 24) {
+    out.push(y + '-' + (m < 10 ? '0' : '') + m);
+    m++;
+    if (m > 12) { m = 1; y++; }
+    guard++;
+  }
+  return out;
+}
+
+function findArchiveSheetForMonth_(yyyyMm) {
+  var tabName = 'Issues_' + String(yyyyMm).replace('-', '_');
+  var mainSs = getSpreadsheet_();
+  var sh = mainSs.getSheetByName(tabName);
+  if (sh) return sh;
+
+  // Optional external archive spreadsheet (Script Properties: ARCHIVE_2026_SPREADSHEET_ID or ARCHIVE_SPREADSHEET_ID)
+  var props = PropertiesService.getScriptProperties();
+  var yr = String(yyyyMm).slice(0, 4);
+  var extId = props.getProperty('ARCHIVE_' + yr + '_SPREADSHEET_ID') || props.getProperty('ARCHIVE_SPREADSHEET_ID') || '';
+  if (extId) {
+    if (!_EXEC_ARCHIVE_SS_CACHE[extId]) {
+      try { _EXEC_ARCHIVE_SS_CACHE[extId] = SpreadsheetApp.openById(extId); } catch (e) { _EXEC_ARCHIVE_SS_CACHE[extId] = null; }
+    }
+    var extSs = _EXEC_ARCHIVE_SS_CACHE[extId];
+    if (extSs) return extSs.getSheetByName(tabName);
+  }
+  return null;
+}
+
+function mergeIssueMap_(target, source) {
+  var keys = Object.keys(source);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (!target[k] || (source[k].updated_utc && source[k].updated_utc > (target[k].updated_utc || ''))) {
+      target[k] = source[k];
+    }
+  }
+}
+
+function readIssuesForRange_(startVn, endVn, mode) {
+  // Fast path 1: Daily (or any range strictly inside the last 3 days) -> hot Andon_Recent tab only (~0.4s!)
+  var cutoffVn = fmtDateTz_(new Date(Date.now() - 3 * 86400000), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  if (mode === 'daily' || startVn >= cutoffVn) {
+    return readRecentIssuesMap_();
+  }
+
+  // Smart path 2: Monthly archive routing — opens ONLY the Issues_YYYY_MM tabs overlapping [startVn, endVn]!
+  var months = monthsInRange_(startVn, endVn);
+  if (!months.length) return readAllIssuesMap_();
+
+  var merged = {};
+  var loadedLiveIssues = false;
+  for (var i = 0; i < months.length; i++) {
+    var archSh = findArchiveSheetForMonth_(months[i]);
+    if (archSh) {
+      mergeIssueMap_(merged, readIssuesMapFromSheet_(archSh));
+    } else if (!loadedLiveIssues) {
+      mergeIssueMap_(merged, readAllIssuesMap_());
+      loadedLiveIssues = true;
+    }
+  }
+  return merged;
+}
+
 function recordCoveredRange_(startVn, endVn) {
   var meta = readMetaMap_();
   var list = [];
   try { list = JSON.parse(meta.covered_ranges || '[]'); } catch (e) {}
-  list.push([startVn, endVn]);
-  if (list.length > 30) list = list.slice(list.length - 30);
+  var exists = false;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i][0] === startVn && list[i][1] === endVn) { exists = true; break; }
+  }
+  if (!exists) list.push([startVn, endVn]);
+  if (list.length > 40) list = list.slice(list.length - 40);
   writeMeta_('covered_ranges', JSON.stringify(list));
 }
 
 function isRangeCovered_(startVn, endVn) {
+  // 1. Check if every requested month already has a dedicated Issues_YYYY_MM archive tab!
+  var months = monthsInRange_(startVn, endVn);
+  if (months.length) {
+    var allArchived = true;
+    for (var m = 0; m < months.length; m++) {
+      if (!findArchiveSheetForMonth_(months[m])) { allArchived = false; break; }
+    }
+    if (allArchived) return true;
+  }
+  // 2. Fallback: check Andon_Meta.covered_ranges
   var meta = readMetaMap_();
   var list = [];
   try { list = JSON.parse(meta.covered_ranges || '[]'); } catch (e) {}
@@ -2063,11 +2167,8 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     });
   }
 
-  // Default Daily (or any range strictly inside the last 3 days) reads ONLY the fast hot Andon_Recent tab!
-  // Older Week / Month / Custom ranges read the full Andon_Issues archive (updated via Fetch & Merge).
-  var cutoffVn = fmtDateTz_(new Date(Date.now() - 3 * 86400000), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
-  var useRecentOnly = (mode === 'daily') || (period.start >= cutoffVn);
-  var allMap = useRecentOnly ? readRecentIssuesMap_() : readAllIssuesMap_();
+  // Monthly archive router: Daily -> Andon_Recent; Archived months -> Issues_YYYY_MM; Current -> Andon_Issues
+  var allMap = readIssuesForRange_(period.start, period.end, mode);
   var mainRows = [];
   var subMap = {};
   var keys = Object.keys(allMap);
