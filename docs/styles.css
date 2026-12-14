@@ -469,25 +469,22 @@ body::after {
   color: var(--muted);
 }
 
-/* Clean 4-Card Row on Desktop · 2x2 on Tablet · 1-Col Landscape Bars on Mobile */
+/* Clean 4-Card Row on Wide Desktop · 2x2 on Laptop/Tablet · 1-Col Minimalist on Mobile */
 .cards-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
-@media (max-width: 920px) {
-  .cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1240px) {
+  .cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 }
 
-/* Flat Matte Paper KPI Card — Sleek Compact Full-View Proportions */
+/* Sample 9 (LJKIR): 50/50 Dual-Tone Block + Tactile PBT Mechanical Keycaps (~88% filled!) */
 .metric-card {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 11px 12px 10px;
-  min-height: 156px;
+  display: grid;
+  grid-template-columns: 1fr 1.12fr;
+  min-height: 94px;
   border-radius: 8px;
   cursor: pointer;
   overflow: hidden;
@@ -495,16 +492,17 @@ body::after {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-  background: var(--c-matte, #2f9e54);
-  color: var(--c-fg, #ffffff);
+  background: #f5f2ea;
+  color: var(--text);
   border: 1.5px solid var(--c-border, #247840);
-  transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+  box-shadow: 0 2px 6px rgba(28, 25, 23, 0.10);
+  transition: transform 0.13s ease, border-color 0.13s ease, box-shadow 0.13s ease;
 }
 .metric-card > * {
   position: relative;
   z-index: 2;
 }
-/* 3-Second Left-to-Right Color Fill Curtain (shy-sloth-91 inspired) on Hover or Hold */
+/* 3-Second Left-to-Right Color Fill Curtain (only triggered on compact mobile where info is hidden) */
 .metric-card:not(.is-standby)::before {
   content: "";
   position: absolute;
@@ -513,15 +511,15 @@ body::after {
   bottom: 0;
   width: 0%;
   background: rgba(28, 25, 23, 0.24);
-  border-right: 3px solid rgba(255, 255, 255, 0.58);
+  border-right: 3px solid rgba(255, 255, 255, 0.72);
   pointer-events: none;
-  z-index: 1;
+  z-index: 4;
   opacity: 0;
   transition: width 0.2s ease-out, opacity 0.16s ease;
 }
 .metric-card.is-dark-fg:not(.is-standby)::before {
-  background: rgba(28, 25, 23, 0.17);
-  border-right-color: rgba(28, 25, 23, 0.42);
+  background: rgba(28, 25, 23, 0.16);
+  border-right-color: rgba(28, 25, 23, 0.45);
 }
 .metric-card.is-filling:not(.is-standby)::before {
   opacity: 1;
@@ -529,17 +527,16 @@ body::after {
   transition: width 3s linear, opacity 0.12s ease;
 }
 .metric-card.is-peek-full:not(.is-standby)::before {
-  opacity: 1;
+  opacity: 0;
   width: 100%;
   border-right-color: transparent;
-  background: rgba(28, 25, 23, 0.14);
-  transition: background 0.22s ease, border-color 0.22s ease;
+  transition: opacity 0.22s ease;
 }
-/* Optional labels inside squares & close button shown when full peek is active */
+/* Optional labels inside keycaps & close button shown when full peek is active on mobile */
 .tri-sq .sq-lbl {
   display: none;
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 800;
   letter-spacing: 0.1px;
   opacity: 0.85;
@@ -548,7 +545,7 @@ body::after {
 }
 .metric-card.is-peek-full .tri-sq {
   flex-direction: column;
-  padding: 7px 3px 6px;
+  padding: 5px 2px 4px;
 }
 .metric-card.is-peek-full .tri-sq .sq-lbl {
   display: block;
@@ -556,16 +553,16 @@ body::after {
 .mc-peek-close {
   display: none;
   position: absolute;
-  top: 7px;
-  right: 7px;
-  z-index: 5;
-  width: 24px;
-  height: 24px;
+  top: 5px;
+  right: 5px;
+  z-index: 6;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  background: rgba(28, 25, 23, 0.45);
+  border: 1px solid rgba(28, 25, 23, 0.25);
+  background: rgba(28, 25, 23, 0.72);
   color: #ffffff;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 900;
   line-height: 1;
   align-items: center;
@@ -578,39 +575,67 @@ body::after {
 .metric-card:hover {
   transform: translateY(-2px);
   border-color: var(--text);
+  box-shadow: 0 5px 12px rgba(28, 25, 23, 0.15);
   z-index: 10;
 }
 
+/* Left 50% Solid SLA Color Hero Block */
+.kc-left {
+  background: var(--c-matte, #2f9e54);
+  color: var(--c-fg, #ffffff);
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+/* Right 50% Warm Cream Cardstock Mechanical Keypad Deck */
+.kc-right {
+  background: #f5f2ea;
+  color: var(--text);
+  padding: 7px 8px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
 /* Optional Soft Paper Tint Surface Mode */
-body.mode-soft .metric-card:not(.is-standby) {
+body.mode-soft .metric-card:not(.is-standby) .kc-left {
   background: var(--c-paper-tint);
   color: var(--text);
-  border: 1.5px solid var(--c-border);
-  border-top: 6px solid var(--c-matte);
+  border-left: 6px solid var(--c-matte);
 }
-body.mode-soft .metric-card:not(.is-standby) .mc-slot,
-body.mode-soft .metric-card:not(.is-standby) .mc-target,
-body.mode-soft .metric-card:not(.is-standby) .mc-avg-sub {
-  color: var(--text-2);
-  opacity: 0.85;
-}
-body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
+body.mode-soft .metric-card:not(.is-standby) .mc-slot {
   background: var(--c-matte);
   color: var(--c-fg);
+}
+body.mode-soft .metric-card:not(.is-standby) .mc-pct-val {
+  color: var(--c-border);
 }
 
 /* Standby 4th Slot */
 .metric-card.is-standby {
-  background: #ece9e1;
-  color: #78716c;
+  background: #f2efe8;
   border: 1.5px dashed #c4beb2;
+  box-shadow: none;
   cursor: default;
 }
 .metric-card.is-standby:hover {
   transform: none;
   border-color: #c4beb2;
+  box-shadow: none;
 }
-.metric-card.is-standby .mc-pct-pill,
+.metric-card.is-standby .kc-left {
+  background: #e4e0d6;
+  color: #78716c;
+}
+.metric-card.is-standby .kc-right {
+  background: #f2efe8;
+  color: #78716c;
+}
 .metric-card.is-standby .mc-slot {
   background: rgba(28, 25, 23, 0.08);
   color: #78716c;
@@ -620,14 +645,10 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   border-color: transparent;
 }
 .tri-sq.is-off-sq {
-  background: #e7e4dc;
-  border-color: #c8c2b6;
-  border-top-color: #a8a29e;
+  background: #e8e5dc;
+  border-color: #c4beb2;
   color: #78716c;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    inset 0 -2px 0 rgba(28, 25, 23, 0.10),
-    0 2px 4px rgba(28, 25, 23, 0.08);
+  box-shadow: 0 2px 0 #bdb6a7;
 }
 
 /* Big Red cards stay steady & flat paper-matte (no wiggle or red pulse) */
@@ -648,90 +669,85 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   transform: translateY(-2px);
 }
 
-/* Card Top Row: Slot # + Title + Target | Right % Pill */
-.mc-top {
+/* Sample 9 Left Block Typography: Title + Giant % + Target */
+.mc-title {
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.1px;
+  line-height: 1.18;
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-.mc-title-group {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
+  gap: 5px;
 }
 .mc-slot {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 9.5px;
   font-weight: 900;
-  padding: 3px 6px;
+  padding: 2px 5px;
   border-radius: 4px;
-  line-height: 1;
+  line-height: 1.1;
   flex-shrink: 0;
   margin-top: 1px;
 }
 .metric-card.is-light-fg .mc-slot { background: rgba(255, 255, 255, 0.22); color: #ffffff; }
 .metric-card.is-dark-fg .mc-slot { background: rgba(28, 25, 23, 0.12); color: #1c1917; }
 
-.mc-title-col { min-width: 0; }
-.mc-title {
-  font-size: 13.5px;
+.kc-pct-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+.mc-pct-val {
+  font-family: var(--mono);
+  font-size: 27px;
   font-weight: 900;
-  letter-spacing: 0.1px;
-  line-height: 1.18;
+  letter-spacing: -1.1px;
+  line-height: 0.95;
 }
 .mc-target {
   display: inline-block;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 800;
-  opacity: 0.85;
-  margin-top: 1px;
+  opacity: 0.88;
+  white-space: nowrap;
 }
 
-.mc-pct-pill {
-  font-family: var(--mono);
-  font-size: 13.5px;
-  font-weight: 900;
-  padding: 3px 7px;
-  border-radius: 5px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-.metric-card.is-light-fg .mc-pct-pill { background: rgba(255, 255, 255, 0.22); color: #ffffff; }
-.metric-card.is-dark-fg .mc-pct-pill { background: rgba(28, 25, 23, 0.14); color: #1c1917; }
-
-/* Card Middle: Crisp Compact Monospace Average */
-.mc-mid {
-  flex: 1 1 auto;
+/* Sample 9 Right Block Top: Crisp Monospace Average + Compact Count */
+.kc-avg-row {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 2px 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
 }
 .mc-avg-val {
   font-family: var(--mono);
-  font-size: clamp(22px, 2.25vw, 30px);
+  font-size: clamp(16px, 1.45vw, 19px);
   font-weight: 900;
-  letter-spacing: -0.8px;
-  line-height: 1.08;
+  letter-spacing: -0.7px;
+  color: var(--text);
+  line-height: 1.05;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mc-avg-sub {
-  font-size: 10.5px;
-  font-weight: 700;
-  opacity: 0.86;
-  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-/* Card Bottom: 4 Separate Colored Matte Squares — No White Tray, Sleek Drop-Shadow Bevel */
+/* Sample 9 Right Block Bottom: 4 Tactile PBT Mechanical Keycaps (Thick 3D Color-Coded Bottom Edge) */
 .tri-tray {
   width: 100%;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 4px;
   padding: 0;
   background: transparent;
   border: none;
@@ -740,63 +756,53 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 7px 3px;
-  border-radius: 6px;
-  border: 1px solid rgba(28, 25, 23, 0.18);
-  border-top: 3px solid transparent;
+  padding: 6px 2px 5px;
+  border-radius: 5px;
+  border: 1px solid rgba(28, 25, 23, 0.22);
   line-height: 1;
   cursor: pointer;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.65),
-    inset 0 -2px 0 rgba(28, 25, 23, 0.16),
-    0 3px 6px rgba(28, 25, 23, 0.22),
-    0 1px 2px rgba(28, 25, 23, 0.14);
-  transition: transform 0.12s ease, box-shadow 0.14s ease, border-color 0.12s ease;
+    inset 0 1px 0 rgba(255, 255, 255, 0.82),
+    0 3px 0 rgba(28, 25, 23, 0.26);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, border-color 0.12s ease;
 }
 .tri-sq:hover {
-  transform: translateY(-2px);
+  transform: translateY(-1px);
   border-color: var(--text);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.75),
-    inset 0 -2px 0 rgba(28, 25, 23, 0.18),
-    0 5px 10px rgba(28, 25, 23, 0.28),
-    0 2px 3px rgba(28, 25, 23, 0.16);
 }
 .tri-sq:active {
-  transform: translateY(0);
-  box-shadow:
-    inset 0 1px 2px rgba(28, 25, 23, 0.18),
-    0 1px 2px rgba(28, 25, 23, 0.18);
+  transform: translateY(2px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 1px 0 rgba(28, 25, 23, 0.26) !important;
 }
 .tri-sq b {
   font-family: var(--mono);
-  font-size: clamp(15px, 1.4vw, 19px);
+  font-size: 13.5px;
   font-weight: 900;
   line-height: 1;
 }
 .tri-sq.sq-over {
   background: var(--sq-over-bg);
   border-color: var(--sq-over-bd);
-  border-top-color: var(--sq-over-bar);
   color: var(--sq-over-fg);
+  box-shadow: inset 0 1px 0 #ffffff, 0 3px 0 var(--sq-over-bar);
 }
 .tri-sq.sq-warn {
   position: relative;
   background: var(--sq-warn-bg);
   border-color: var(--sq-warn-bd);
-  border-top-color: var(--sq-warn-bar);
   color: var(--sq-warn-fg);
+  box-shadow: inset 0 1px 0 #ffffff, 0 3px 0 var(--sq-warn-bar);
 }
 @keyframes warnSquareBeacon {
   0%, 100% {
     background: #fef3c7;
     transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.36), 0 0 0 0 rgba(245, 158, 11, 0.30);
+    box-shadow: inset 0 1px 0 #ffffff, 0 3px 0 #d97706, 0 0 0 0 rgba(217, 119, 6, 0.36);
   }
   50% {
     background: #fde047;
     transform: scale(1.06);
-    box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.42), 0 0 13px 2px rgba(245, 158, 11, 0.50);
+    box-shadow: inset 0 1px 0 #ffffff, 0 3px 0 #b45309, 0 0 0 3px rgba(217, 119, 6, 0.42), 0 0 12px 2px rgba(245, 158, 11, 0.50);
   }
 }
 @keyframes warnDotPing {
@@ -806,7 +812,6 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
 }
 .tri-sq.sq-warn.has-active {
   border-color: #b45309;
-  border-top-color: #b45309;
   color: #78350f;
   z-index: 2;
   animation: warnSquareBeacon 1.05s ease-in-out infinite;
@@ -814,10 +819,10 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
 .tri-sq.sq-warn.has-active::after {
   content: "";
   position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 6px;
-  height: 6px;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: #d97706;
   box-shadow: 0 0 0 1.5px #fff;
@@ -830,16 +835,17 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
 .tri-sq.sq-ok {
   background: var(--sq-ok-bg);
   border-color: var(--sq-ok-bd);
-  border-top-color: var(--sq-ok-bar);
   color: var(--sq-ok-fg);
+  box-shadow: inset 0 1px 0 #ffffff, 0 3px 0 var(--sq-ok-bar);
 }
 .tri-sq.sq-wip {
   background: var(--sq-wip-bg);
   border-color: var(--sq-wip-bd);
-  border-top-color: var(--sq-wip-bar);
   color: var(--sq-wip-fg);
+  box-shadow: inset 0 1px 0 #ffffff, 0 3px 0 var(--sq-wip-bar);
 }
-.tri-sq.is-zero b { opacity: 0.42; }
+.tri-sq.is-zero { opacity: 0.55; }
+.tri-sq.is-zero b { opacity: 0.85; }
 
 /* Board Footer Legend (Explains the 4 Colored Squares) */
 .board-ftr {
@@ -2449,155 +2455,19 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   .spectrum-legend,
   .period-hint { display: none; }
 
-  /* Switch to 1-Column Horizontal Landscape Andon Bars */
+  /* 600-767px (Landscape Phone / Small Tablet): 1-Column Full Sample 9 Dual-Tone Cards (Zero Info Hidden) */
   .cards-grid {
     grid-template-columns: 1fr;
     gap: 9px;
   }
   .metric-card.is-standby { display: none; }
-
   .metric-card {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 66px;
-    padding: 11px 13px;
-    gap: 12px;
+    grid-template-columns: 1fr 1.15fr;
+    min-height: 86px;
   }
-  body.mode-soft .metric-card:not(.is-standby) {
-    border-top: 1.5px solid var(--c-border);
-    border-left: 7px solid var(--c-matte);
-  }
-
-  /* Left: Clean Title (+ optional % pill) */
-  .mc-top {
-    flex: 1 1 auto;
-    min-width: 0;
-    align-items: center;
-    gap: 8px;
-  }
-  .mc-title-group {
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-  .mc-slot {
-    font-size: 10px;
-    padding: 3px 5px;
-    margin-top: 0;
-  }
-  .mc-title {
-    font-size: 14.5px;
-    line-height: 1.2;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .mc-target { display: none; }
-  .mc-pct-pill {
-    font-size: 13px;
-    padding: 4px 7px;
-  }
-
-  /* Middle (600-767px): Compact inline Avg without long subtitle */
-  .mc-mid {
-    flex: 0 0 auto;
-    padding: 0;
-    align-items: flex-end;
-    text-align: right;
-  }
-  .mc-avg-val {
-    font-size: 17px;
-    letter-spacing: -0.5px;
-    white-space: nowrap;
-  }
-  .mc-avg-sub { display: none; }
-
-  /* Right: Compact horizontal square cluster */
-  .tri-tray {
-    width: auto;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0;
-  }
-  .tri-sq {
-    min-width: 36px;
-    height: 38px;
-    padding: 0 6px;
-  }
-  .tri-sq b { font-size: 16px; }
-
-  /* Full-Information Peek Expansion on Mobile (triggered after 3s hover or hold) */
-  .metric-card.is-peek-full {
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: space-between;
-    min-height: 196px;
-    padding: 13px 13px 11px;
-    gap: 11px;
-  }
-  .metric-card.is-peek-full .mc-top {
-    flex: 0 0 auto;
-    align-items: flex-start;
-    padding-right: 22px;
-  }
-  .metric-card.is-peek-full .mc-slot {
-    display: inline-block;
-    font-size: 11px;
-    padding: 3px 6px;
-  }
-  .metric-card.is-peek-full .mc-title {
-    font-size: 15px;
-    white-space: normal;
-    overflow: visible;
-    text-overflow: unset;
-  }
-  .metric-card.is-peek-full .mc-target {
-    display: inline-block;
-  }
-  .metric-card.is-peek-full .mc-pct-pill {
-    display: inline-block;
-    font-size: 14px;
-    padding: 4px 8px;
-  }
-  .metric-card.is-peek-full .mc-mid {
-    display: flex;
-    flex: 1 1 auto;
-    align-items: center;
-    text-align: center;
-    padding: 2px 0;
-  }
-  .metric-card.is-peek-full .mc-avg-val {
-    font-size: 28px;
-    letter-spacing: -0.8px;
-  }
-  .metric-card.is-peek-full .mc-avg-sub {
-    display: block;
-    font-size: 11px;
-    margin-top: 3px;
-  }
-  .metric-card.is-peek-full .tri-tray {
-    width: 100%;
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 6px;
-  }
-  .metric-card.is-peek-full .tri-sq,
-  .metric-card.is-peek-full .tri-sq.sq-over,
-  .metric-card.is-peek-full .tri-sq.sq-warn,
-  .metric-card.is-peek-full .tri-sq.sq-ok,
-  .metric-card.is-peek-full .tri-sq.sq-wip {
-    display: flex;
-    min-width: 0;
-    height: auto;
-    padding: 7px 2px 6px;
-  }
-  .metric-card.is-peek-full .tri-sq b {
-    font-size: 17px;
-  }
+  .mc-title { font-size: 13px; }
+  .mc-pct-val { font-size: 25px; }
+  .mc-avg-val { font-size: 18px; }
 
   /* Mobile Portrait Details Cards: Stack One-by-One + Strip Heavy Nested Decor */
   .case-dossier-card {
@@ -2673,68 +2543,108 @@ body.mode-soft .metric-card:not(.is-standby) .mc-pct-pill {
   .cases-grid { grid-template-columns: 1fr; }
 }
 
-/* Portrait Mobile (<= 599px): Progressive Disclosure -> Color + Name + % + Yellow At-Risk Square ONLY */
+/* Portrait Mobile (<= 599px): Sample 9 Minimalist Look -> Solid Color Name + ONE Chunky Yellow PBT Keycap */
 @media (max-width: 599px) {
   .metric-card {
-    min-height: 60px;
-    padding: 10px 12px;
-    gap: 10px;
+    grid-template-columns: 1fr 66px;
+    min-height: 54px;
   }
-  .mc-slot,
-  .mc-mid { display: none; }
-
+  .kc-left {
+    justify-content: center;
+    padding: 9px 11px;
+  }
   .mc-title {
-    font-size: 15px;
-    white-space: normal;
-    overflow: visible;
-    text-overflow: unset;
+    font-size: 14px;
+    align-items: center;
   }
-  .mc-pct-pill {
-    font-size: 13px;
-    padding: 4px 8px;
+  .kc-pct-row,
+  .kc-avg-row { display: none; }
+  .kc-right {
+    justify-content: center;
+    align-items: center;
+    padding: 7px 8px 9px;
   }
-
-  /* Keep ONLY the Yellow At-Risk square prominent so immediate-attention tasks stand out */
+  .tri-tray {
+    display: flex;
+    width: 100%;
+  }
   .tri-sq.sq-over,
   .tri-sq.sq-ok,
   .tri-sq.sq-wip {
     display: none;
   }
   .tri-sq.sq-warn {
-    min-width: 46px;
-    height: 42px;
-    padding: 0 10px;
-    border-radius: 7px;
+    flex: 1;
+    padding: 7px 4px 6px;
+    opacity: 1;
   }
-  .tri-sq.sq-warn b { font-size: 19px; }
+  .tri-sq.sq-warn b { font-size: 16px; }
+
+  /* 3-Second Hold Full-Info Peek Expansion on Mobile Portrait (reveals complete Sample 9 dual-tone card!) */
+  .metric-card.is-peek-full {
+    grid-template-columns: 1fr;
+    min-height: 118px;
+  }
+  .metric-card.is-peek-full .kc-left {
+    justify-content: space-between;
+    padding: 9px 32px 8px 11px;
+    gap: 5px;
+  }
+  .metric-card.is-peek-full .kc-pct-row {
+    display: flex;
+  }
+  .metric-card.is-peek-full .mc-pct-val {
+    font-size: 24px;
+  }
+  .metric-card.is-peek-full .kc-right {
+    align-items: stretch;
+    padding: 8px 10px 10px;
+    gap: 7px;
+  }
+  .metric-card.is-peek-full .kc-avg-row {
+    display: flex;
+  }
+  .metric-card.is-peek-full .mc-avg-val {
+    font-size: 20px;
+  }
+  .metric-card.is-peek-full .tri-tray {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .metric-card.is-peek-full .tri-sq.sq-over,
+  .metric-card.is-peek-full .tri-sq.sq-warn,
+  .metric-card.is-peek-full .tri-sq.sq-ok,
+  .metric-card.is-peek-full .tri-sq.sq-wip {
+    display: flex;
+    padding: 6px 2px 5px;
+  }
+  .metric-card.is-peek-full .tri-sq b { font-size: 15px; }
 }
 
-/* Ultra-Narrow Screens (<= 379px): Pure Minimalist Andon Signal -> Color + Name + Yellow Square */
+/* Ultra-Narrow Screens (<= 379px) */
 @media (max-width: 379px) {
   .p-btn { font-size: 10px; padding: 4px 3px; }
   .custom-bar input[type="date"] { font-size: 10px; padding: 4px 3px; }
-  .mc-pct-pill { display: none; }
-  .metric-card {
-    min-height: 56px;
-    padding: 9px 11px;
-    gap: 8px;
-  }
-  .mc-title { font-size: 14px; }
-  .tri-sq.sq-warn {
-    min-width: 44px;
-    height: 40px;
-  }
-  .tri-sq.sq-warn b { font-size: 18px; }
+  .metric-card { grid-template-columns: 1fr 58px; min-height: 50px; }
+  .mc-slot { display: none; }
+  .mc-title { font-size: 13.5px; }
+  .tri-sq.sq-warn b { font-size: 15px; }
 }
+
 /* TV Fullscreen Wallboard Mode */
 body.tv-mode .period-hint,
 body.tv-mode .action-btns { opacity: 0.75; }
 body.tv-mode .cards-grid {
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 20px;
+  gap: 18px;
   margin-top: 12px;
 }
-body.tv-mode .metric-card { min-height: 310px; padding: 22px 20px 18px; }
-body.tv-mode .mc-avg-val { font-size: 52px; }
-body.tv-mode .tri-sq { padding: 14px 6px; }
-body.tv-mode .tri-sq b { font-size: 30px; }
+body.tv-mode .metric-card { min-height: 150px; }
+body.tv-mode .kc-left { padding: 14px 15px; }
+body.tv-mode .kc-right { padding: 14px 14px 16px; }
+body.tv-mode .mc-title { font-size: 17px; }
+body.tv-mode .mc-pct-val { font-size: 40px; }
+body.tv-mode .mc-avg-val { font-size: 28px; }
+body.tv-mode .tri-sq { padding: 11px 4px 9px; }
+body.tv-mode .tri-sq b { font-size: 22px; }
