@@ -1530,7 +1530,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
         <div class="cdc-head-right">
           ${rightPillHtml}
           <button class="row-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(c.task_id)}')" title="Copy direct link to ${esc(c.task_id)}">🔗</button>
-          <button class="row-btn" onclick="event.stopPropagation(); openDossier('${esc(c.case_id)}')" title="View all comments">💬 ${(c.all_comments || []).length}</button>
+          <button class="row-btn" onclick="event.stopPropagation(); openDossier('${esc(c.case_id)}')" title="View all comments">💬 ${c.all_comments_count != null ? c.all_comments_count : (c.all_comments || []).length}</button>
           <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}', '${esc(c.task_id)}')">${isCollapsed ? '▼' : '▲'}</button>
         </div>
       </div>
@@ -1761,6 +1761,28 @@ function openDossier(caseId) {
   STATE.dossierTab = 'qs';
   document.getElementById('sheetBackdrop').classList.add('open');
   renderDossier();
+  const c = (STATE.payload?.cases || []).find(x => x.case_id === caseId);
+  if (c && !Array.isArray(c.all_comments) && !c._dossierLoading && isCloudMode()) {
+    c._dossierLoading = true;
+    const key = String(c.case_id || '').endsWith('#sub') ? c.subtask_id : c.task_id;
+    const url = `${apiBase()}?action=dossier&key=${encodeURIComponent(key)}&date=${encodeURIComponent(c.client_comment_date_vn || '')}`;
+    fetch(url).then(r => r.json()).then(res => {
+      c._dossierLoading = false;
+      if (res && res.ok) {
+        c.all_comments = res.all_comments || [];
+        c.history = res.history || [];
+        c.all_comments_count = c.all_comments.length;
+        c.history_count = c.history.length;
+      } else {
+        c.all_comments = [];
+        c.history = [];
+      }
+      if (STATE.dossierCaseId === caseId) renderDossier();
+    }).catch(() => {
+      c._dossierLoading = false;
+      if (STATE.dossierCaseId === caseId) renderDossier();
+    });
+  }
 }
 
 function closeDossier() {
@@ -1828,24 +1850,28 @@ function renderDossier() {
       ${pathsHtml}
     `;
   } else if (STATE.dossierTab === 'comments') {
-    const cmts = c.all_comments || [];
-    tabBody = `<div class="sh-section"><h4>💬 All Main Task Comments (${cmts.length})</h4>` + (
-      cmts.length ? cmts.map(m => `
-        <div class="client-msg-card" style="margin-bottom:10px;">
-          <div class="author-banner">
-            <span class="author-name">[${esc(m.category_label)}] ${esc(m.author)}</span>
-            <span class="author-time">🇳🇴 ${esc(m.created_oslo)} · 🇻🇳 ${esc(m.created_vn)}</span>
-          </div>
-          ${formatRichJiraBody(m.body)}
-        </div>`).join('') : '<div style="color:var(--muted)">No comments recorded.</div>'
-    ) + `</div>`;
+    const cmts = c.all_comments;
+    tabBody = !Array.isArray(cmts)
+      ? `<div class="sh-section"><h4>💬 All Main Task Comments</h4><div style="color:var(--muted);padding:12px 0;">⏳ Loading full comments from Google Sheet...</div></div>`
+      : `<div class="sh-section"><h4>💬 All Main Task Comments (${cmts.length})</h4>` + (
+          cmts.length ? cmts.map(m => `
+            <div class="client-msg-card" style="margin-bottom:10px;">
+              <div class="author-banner">
+                <span class="author-name">[${esc(m.category_label)}] ${esc(m.author)}</span>
+                <span class="author-time">🇳🇴 ${esc(m.created_oslo)} · 🇻🇳 ${esc(m.created_vn)}</span>
+              </div>
+              ${formatRichJiraBody(m.body)}
+            </div>`).join('') : '<div style="color:var(--muted)">No comments recorded.</div>'
+        ) + `</div>`;
   } else {
-    const hist = c.history || [];
-    tabBody = `<div class="sh-section"><h4>📜 Jira Changelog History (${hist.length})</h4>` + (
-      hist.length ? `<div class="qs-tbl-wrap"><table class="qs-tbl"><thead><tr><th>Time (Oslo)</th><th>Author</th><th>Field</th><th>From → To</th></tr></thead><tbody>` +
-        hist.map(h => `<tr><td style="font-family:var(--mono);white-space:nowrap">${esc(h.at_oslo)}</td><td>${esc(h.author)}</td><td><b>${esc(h.field)}</b></td><td>${esc(h.from)} → <b>${esc(h.to)}</b></td></tr>`).join('') +
-        `</tbody></table></div>` : '<div style="color:var(--muted)">No history rows captured.</div>'
-    ) + `</div>`;
+    const hist = c.history;
+    tabBody = !Array.isArray(hist)
+      ? `<div class="sh-section"><h4>📜 Jira Changelog History</h4><div style="color:var(--muted);padding:12px 0;">⏳ Loading full changelog from Google Sheet...</div></div>`
+      : `<div class="sh-section"><h4>📜 Jira Changelog History (${hist.length})</h4>` + (
+          hist.length ? `<div class="qs-tbl-wrap"><table class="qs-tbl"><thead><tr><th>Time (Oslo)</th><th>Author</th><th>Field</th><th>From → To</th></tr></thead><tbody>` +
+            hist.map(h => `<tr><td style="font-family:var(--mono);white-space:nowrap">${esc(h.at_oslo)}</td><td>${esc(h.author)}</td><td><b>${esc(h.field)}</b></td><td>${esc(h.from)} → <b>${esc(h.to)}</b></td></tr>`).join('') +
+            `</tbody></table></div>` : '<div style="color:var(--muted)">No history rows captured.</div>'
+        ) + `</div>`;
   }
 
   document.getElementById('sheetContent').innerHTML = `
@@ -1891,8 +1917,8 @@ function renderDossier() {
 
     <div class="sh-tabs">
       <button class="sh-tab ${STATE.dossierTab === 'qs' ? 'active' : ''}" onclick="STATE.dossierTab='qs'; renderDossier();">🛡️ Overview &amp; QS Table</button>
-      <button class="sh-tab ${STATE.dossierTab === 'comments' ? 'active' : ''}" onclick="STATE.dossierTab='comments'; renderDossier();">💬 All Comments (${(c.all_comments || []).length})</button>
-      <button class="sh-tab ${STATE.dossierTab === 'history' ? 'active' : ''}" onclick="STATE.dossierTab='history'; renderDossier();">📜 Changelog (${(c.history || []).length})</button>
+      <button class="sh-tab ${STATE.dossierTab === 'comments' ? 'active' : ''}" onclick="STATE.dossierTab='comments'; renderDossier();">💬 All Comments (${c.all_comments_count != null ? c.all_comments_count : (c.all_comments || []).length})</button>
+      <button class="sh-tab ${STATE.dossierTab === 'history' ? 'active' : ''}" onclick="STATE.dossierTab='history'; renderDossier();">📜 Changelog (${c.history_count != null ? c.history_count : (c.history || []).length})</button>
     </div>
 
     ${tabBody}
