@@ -61,7 +61,7 @@ function getTickDeltaSec() {
 function liveCaseSeconds(c) {
   const dt = getTickDeltaSec();
   const isReplyLive = !c.c_reply_done && c.reply_bucket !== 'none' && c.reply_bucket !== 'no_reply_closed';
-  const isQsLive = !c.qs_done && c.qs_bucket !== 'none';
+  const isQsLive = !c.qs_done && c.qs_bucket !== 'none' && c.qs_bucket !== 'no_need_assessment';
   const isFixLive = !c.fix_done && c.fix_bucket !== 'none';
   const replySec = isReplyLive && c.reply_sec != null ? c.reply_sec + dt : c.reply_sec;
   const qsSec = isQsLive && c.qs_sec != null ? c.qs_sec + dt : c.qs_sec;
@@ -351,6 +351,7 @@ function fmtBucketForCsv(bucket, kind) {
     if (bucket === 'warning') return 'AT RISK (7-10m)';
     if (bucket === 'within') return 'OK (<=10m)';
     if (bucket === 'ongoing') return 'Waiting (<7m)';
+    if (bucket === 'no_need_assessment') return 'No Need Assessment';
     return 'N/A';
   }
   if (kind === 'fix') {
@@ -418,16 +419,16 @@ function exportCsv() {
     const replyTimeFmt = c.reply_bucket === 'none'
       ? ''
       : (c.reply_bucket === 'no_reply_closed'
-          ? 'Closed · No Reply'
+          ? (c.no_reply_reason === 'no_subtask_20m' ? 'No Reply (No Subtask >20m)' : 'Closed · No Reply')
           : (lv.replySec != null ? fmtSec(lv.replySec) + (!c.c_reply_done ? ' (live)' : '') : ''));
-    const hasQs = c.qs_done || c.qs_bucket !== 'none';
-    const qsTimeFmt = c.qs_bucket === 'none'
-      ? ''
+    const hasQs = c.qs_done || (c.qs_bucket !== 'none' && c.qs_bucket !== 'no_need_assessment');
+    const qsTimeFmt = (c.qs_bucket === 'none' || c.qs_bucket === 'no_need_assessment')
+      ? (c.qs_bucket === 'no_need_assessment' ? 'No Need Assessment' : '')
       : (lv.qsSec != null ? fmtSec(lv.qsSec) + (!c.qs_done ? ' (live)' : '') : '');
     const qsWallVal = hasQs ? (c.qs_wall_fmt || '') : '';
     const qsAuthorVal = c.qs_done
       ? (c.qs_author || '')
-      : (c.qs_bucket !== 'none' ? 'Pending QS' : '');
+      : (c.qs_bucket === 'no_need_assessment' ? 'No Need Assessment' : (c.qs_bucket !== 'none' ? 'Pending QS' : ''));
     const fixTimeFmt = c.fix_bucket === 'none'
       ? ''
       : (lv.fixSec != null ? fmtSec(lv.fixSec) + (!c.fix_done ? ' (live)' : '') : '');
@@ -476,7 +477,7 @@ function exportCsv() {
 
       fmtBucketForCsv(c.qs_bucket, 'qs'),
       qsTimeFmt,
-      c.qs_bucket === 'none' ? '' : secToMinNum(lv.qsSec),
+      (c.qs_bucket === 'none' || c.qs_bucket === 'no_need_assessment') ? '' : secToMinNum(lv.qsSec),
       qsWallVal,
       c.qs_vn || '',
       qsAuthorVal,
@@ -698,8 +699,8 @@ function applyPendingDeepLinkScroll() {
   const b = getMetricBucketForCase(match, STATE.activeMetric);
   if (b && b !== 'none' && STATE.activeBucket !== 'all' && STATE.activeBucket !== b) {
     STATE.activeBucket = b;
-  } else if (b === 'no_reply_closed') {
-    STATE.activeBucket = 'no_reply_closed';
+  } else if (b === 'no_reply_closed' || b === 'no_need_assessment') {
+    STATE.activeBucket = b;
   }
   STATE.expandedCases.add(match.case_id);
   renderDetails();
@@ -1137,7 +1138,14 @@ function renderDetails() {
     pills.push({
       key: 'no_reply_closed',
       label: `No Reply (${card.no_reply_count || 0})`,
-      title: `Closed · Client comment without COO reply (excluded from SLA)`,
+      title: `Closed without reply OR >20m with no assessment subtask (1x re-checked at 90m, excluded from SLA)`,
+      cls: 'b-muted',
+    });
+  } else if (card.id === 'qs_assessment') {
+    pills.push({
+      key: 'no_need_assessment',
+      label: `No Need Assessment (${card.no_need_assessment_count || 0})`,
+      title: `COO replied directly to client without QS Assessment Table (excluded from QS SLA)`,
       cls: 'b-muted',
     });
   }
@@ -1443,7 +1451,7 @@ function getFilteredCases() {
   const filtered = cases.filter(c => {
     const b = getMetricBucketForCase(c, metric);
     if (b === 'none') return false;
-    if (bucket === 'all' && b === 'no_reply_closed') return false;
+    if (bucket === 'all' && (b === 'no_reply_closed' || b === 'no_need_assessment')) return false;
     if (bucket !== 'all' && b !== bucket) return false;
     if (q) {
       const hay = `${c.task_id} ${c.subtask_id} ${c.client_tag} ${c.client_comment_snippet} ${c.qs_author} ${c.assessment_points}`.toLowerCase();
@@ -1499,10 +1507,14 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
        </div>`
     : isNoReplyClosed
       ? `<div class="apc-reply-card" style="margin-top:0;background:#f5f3ec;border-color:#d5d0c5;border-left-color:#78716c;">
-           <strong style="color:#44403c;font-size:13.5px;">📋 Closed Without COO Reply (Excluded from SLA)</strong>
+           <strong style="color:#44403c;font-size:13.5px;">${c.no_reply_reason === 'no_subtask_20m' ? '📋 No Assessment Subtask Within 20m (Excluded from SLA)' : '📋 Closed Without COO Reply (Excluded from SLA)'}</strong>
            <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
              Task Status: <b>${esc(c.status)}</b> · Client Comment: <b>🇻🇳 ${esc(c.client_comment_vn)}</b><br>
-             Recorded here for volume tracking so you can review and decide later if these increase.
+             ${c.no_reply_reason === 'no_subtask_20m'
+               ? (c.no_reply_rechecked
+                   ? '✓ Re-checked after 90 minutes — no reply or assessment subtask created; stays in No Reply.'
+                   : '⏳ Scheduled for 1× automatic Jira re-check after 90 minutes to ensure nothing was missed.')
+               : 'Recorded here for volume tracking so you can review and decide later if these increase.'}
            </div>
          </div>`
       : `<div class="apc-reply-card waiting" style="margin-top:0;">
@@ -1514,7 +1526,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
        </div>`;
 
   const rightPillHtml = isNoReplyClosed
-    ? `<span class="lag-pill lag-gray">Closed · No Reply</span>`
+    ? `<span class="lag-pill lag-gray">${c.no_reply_reason === 'no_subtask_20m' ? 'No Subtask (&gt;20m)' : 'Closed · No Reply'}</span>`
     : `<span class="lag-pill ${rLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="reply">${fmtSec(lv.replySec)}</b>${isLive ? ' ⏱' : ''}</span>`;
 
   return `
@@ -1563,11 +1575,14 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
 }
 
 function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
-  const isLive = !c.qs_done && c.qs_bucket !== 'none';
-  const qLag = c.qs_bucket === 'over' ? 'lag-red'
+  const isNoNeed = c.qs_bucket === 'no_need_assessment';
+  const isLive = !c.qs_done && !isNoNeed && c.qs_bucket !== 'none';
+  const qLag = isNoNeed ? 'lag-gray'
+             : c.qs_bucket === 'over' ? 'lag-red'
              : c.qs_bucket === 'warning' ? 'lag-amber'
              : c.qs_bucket === 'ongoing' ? 'lag-blue' : 'lag-green';
-  const sev = c.qs_bucket === 'over' ? 'sev-red'
+  const sev = isNoNeed ? 'sev-gray'
+            : c.qs_bucket === 'over' ? 'sev-red'
             : c.qs_bucket === 'warning' ? 'sev-amber'
             : c.qs_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
   const badgePrefix = c.qs_bucket === 'warning' ? '⚠️ Risk'
@@ -1597,9 +1612,21 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
          <span class="author-time">🇳🇴 ${esc(c.qs_oslo)} · 🇻🇳 ${esc(c.qs_vn)}</span>
        </div>
        ${formatRichJiraBody(c.qs_raw_body, qsFocusKey)}`
-    : `<div class="qs-pending-banner">
-         ⏳ Waiting for QS Assessment in ${esc(c.subtask_id !== '—' ? c.subtask_id : c.task_id)} — Live: <span class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</span> (SOP Target &lt; 10m)
-       </div>`;
+    : isNoNeed
+      ? `<div class="apc-reply-card" style="margin-top:0;background:#f5f3ec;border-color:#d5d0c5;border-left-color:#78716c;">
+           <strong style="color:#44403c;font-size:13.5px;">📋 No Need Assessment (COO Replied Directly)</strong>
+           <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
+             Replied by <b>${esc(c.c_reply_author || 'COO')}</b> at <b>🇻🇳 ${esc(c.c_reply_vn || '—')}</b> (${esc(c.reply_fmt || '')}) without QS Assessment Table — excluded from QS SLA.
+           </div>
+           ${c.c_reply_body ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d5d0c5;">${formatRichJiraBody(c.c_reply_body, c.task_id)}</div>` : ''}
+         </div>`
+      : `<div class="qs-pending-banner">
+           ⏳ Waiting for QS Assessment in ${esc(c.subtask_id !== '—' ? c.subtask_id : c.task_id)} — Live: <span class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</span> (SOP Target &lt; 10m)
+         </div>`;
+
+  const qsRightPill = isNoNeed
+    ? `<span class="lag-pill lag-gray">No Need Assessment</span>`
+    : `<span class="lag-pill ${qLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</b>${isLive ? ' ⏱' : ''}</span>`;
 
   return `
     <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}" data-cid="${esc(c.case_id)}">
@@ -1609,11 +1636,11 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
           <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
           ${subLink}
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
-          <span class="cdc-inline-time" title="Comment (VN): ${esc(c.client_comment_vn || '—')}${c.qs_done ? ' → QS (VN): ' + esc(c.qs_vn) : ''}">🇻🇳 ${esc(shortVnStamp(c.client_comment_vn))}${c.qs_done ? ` → ${esc(shortVnStamp(c.qs_vn))}` : ' → waiting'}</span>
-          <span class="cdc-inline-snip" title="${esc(c.qs_author || '')}">${esc(c.qs_author || '')}</span>
+          <span class="cdc-inline-time" title="Comment (VN): ${esc(c.client_comment_vn || '—')}${c.qs_done ? ' → QS (VN): ' + esc(c.qs_vn) : (isNoNeed ? ' → COO Reply (VN): ' + esc(c.c_reply_vn || '—') : '')}">🇻🇳 ${esc(shortVnStamp(c.client_comment_vn))}${c.qs_done ? ` → ${esc(shortVnStamp(c.qs_vn))}` : (isNoNeed ? ` → ${esc(shortVnStamp(c.c_reply_vn))} (COO)` : ' → waiting')}</span>
+          <span class="cdc-inline-snip" title="${esc(isNoNeed ? (c.c_reply_author || 'COO replied') : (c.qs_author || ''))}">${esc(isNoNeed ? 'COO replied · No QS needed' : (c.qs_author || ''))}</span>
         </div>
         <div class="cdc-head-right">
-          <span class="lag-pill ${qLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</b>${isLive ? ' ⏱' : ''}</span>
+          ${qsRightPill}
           <button class="row-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(qsFocusKey)}')" title="Copy direct link to ${esc(qsFocusKey)}">🔗</button>
           <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}', '${esc(qsFocusKey)}')">${isCollapsed ? '▼' : '▲'}</button>
         </div>
@@ -1640,7 +1667,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
                 ${subLink}
                 ${qt && qt.has_time ? `<span class="lag-pill ${qLag}">Total Time-spent: ${esc(qt.total_log_fmt)}</span>` : ''}
               </div>
-              <span class="author-time">${c.qs_done ? '🇳🇴 ' + esc(c.qs_oslo) : 'Waiting...'}</span>
+              <span class="author-time">${c.qs_done ? '🇳🇴 ' + esc(c.qs_oslo) : (isNoNeed ? 'No QS needed' : 'Waiting...')}</span>
             </div>
             <div class="cdc-pane-content">${qsBodyHtml}</div>
           </div>
@@ -1747,7 +1774,7 @@ function updateLiveTimersInDom() {
     const lv = liveCaseSeconds(c);
     const k = el.dataset.kind;
     if (k === 'reply' && !c.c_reply_done && c.reply_bucket !== 'none' && c.reply_bucket !== 'no_reply_closed') el.textContent = fmtSec(lv.replySec);
-    else if (k === 'qs' && !c.qs_done && c.qs_bucket !== 'none') el.textContent = fmtSec(lv.qsSec);
+    else if (k === 'qs' && !c.qs_done && c.qs_bucket !== 'none' && c.qs_bucket !== 'no_need_assessment') el.textContent = fmtSec(lv.qsSec);
     else if (k === 'fix' && !c.fix_done && c.fix_bucket !== 'none') el.textContent = lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : fmtSec(lv.fixSec);
     else if (k === 'fix_raw' && !c.fix_done && c.fix_bucket !== 'none') el.textContent = fmtSec(lv.fixSec);
   });
