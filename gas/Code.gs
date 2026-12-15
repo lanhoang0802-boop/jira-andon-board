@@ -88,6 +88,9 @@ var WARN_CLIENT_REPLY_SEC = Math.round(SLA_CLIENT_REPLY_SEC * 0.70); // 21m
 var WARN_QS_TABLE_SEC = Math.round(SLA_QS_TABLE_SEC * 0.70);         // 7m
 var WARN_FIXING_SPEED_SEC = 300;                                     // 5m/o
 
+var CLIENT_NO_SUBTASK_CUTOFF_SEC = 1200; // 20m: if no assessment subtask created within 20m of unreplied comment -> No Reply
+var NO_REPLY_RECHECK_SEC = 5400;         // 90m: re-check No Reply tasks 1x after 90m to ensure nothing was missed
+
 // Cols 1-23 are 100% backward-compatible with v1-v7; Cols 24-56 store ALL operational SOP fields + raw catch-all JSON!
 var CORE_READ_COLS = 23;
 var ISSUE_HEADERS = [
@@ -289,6 +292,11 @@ function runScheduledDeltaCore_(slotTag) {
         if (rollRes && rollRes.rolled) {
           appendEventLog_('ARCHIVE_ROLLOVER', rollRes.elapsed_sec, 0, rollRes.summary, '');
         }
+      }
+      // 1x 90-minute safety re-check for unreplied comments moved to No Reply after 20m without a subtask
+      var rcRes = processDueNoReplyRechecks_();
+      if (rcRes && rcRes.rechecked > 0) {
+        appendEventLog_('NO_REPLY_RECHECK_90M', rcRes.elapsed_sec, RUN_URLFETCH_COUNT, 'Rechecked ' + rcRes.rechecked + ' keys: ' + rcRes.keys.join(','), '');
       }
       return syncRecentDelta_(DELTA_LOOKBACK_MIN);
     });
@@ -2180,6 +2188,94 @@ function mergeRowsIntoArchiveTab_(archSs, yyyyMm, incomingRows) {
   return { tab: tabName, total: matrix.length, added: added, updated: updated, keptExisting: keptExisting };
 }
 
+function queueNoReplyRecheck90m_(issueKey, commentUtcIso) {
+  try {
+    var tCl = parseIsoDate_(commentUtcIso);
+    if (!tCl) return;
+    var nowMs = Date.now();
+    var ageSec = (nowMs - tCl.getTime()) / 1000;
+    if (ageSec < CLIENT_NO_SUBTASK_CUTOFF_SEC || ageSec > 86400) return;
+    var props = PropertiesService.getScriptProperties();
+    var q = safeJson_(props.getProperty('NO_REPLY_RECHECK_Q'), {});
+    var qKey = issueKey + '|' + String(commentUtcIso).slice(0, 19);
+    if (q[qKey]) return;
+    q[qKey] = {
+      key: issueKey,
+      comment_ms: tCl.getTime(),
+      recheck_at_ms: tCl.getTime() + NO_REPLY_RECHECK_SEC * 1000,
+      checked: false
+    };
+    // Prune entries older than 36h so ScriptProperties stays tiny
+    var cutoff = nowMs - 36 * 3600 * 1000;
+    var ks = Object.keys(q);
+    for (var i = 0; i < ks.length; i++) {
+      if ((q[ks[i]].comment_ms || 0) < cutoff) delete q[ks[i]];
+    }
+    props.setProperty('NO_REPLY_RECHECK_Q', JSON.stringify(q));
+  } catch (e) {}
+}
+
+function processDueNoReplyRechecks_() {
+  var t0 = Date.now();
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty('NO_REPLY_RECHECK_Q');
+    if (!raw) return { rechecked: 0, keys: [], elapsed_sec: 0 };
+    var q = safeJson_(raw, {});
+    var nowMs = Date.now();
+    var dueKeysMap = {};
+    var changed = false;
+    var cutoff = nowMs - 36 * 3600 * 1000;
+    var ks = Object.keys(q);
+    for (var i = 0; i < ks.length; i++) {
+      var item = q[ks[i]];
+      if (!item || (item.comment_ms || 0) < cutoff) {
+        delete q[ks[i]];
+        changed = true;
+        continue;
+      }
+      if (!item.checked && nowMs >= item.recheck_at_ms) {
+        dueKeysMap[item.key] = true;
+        item.checked = true;
+        item.checked_at_ms = nowMs;
+        changed = true;
+      }
+    }
+    var dueKeys = Object.keys(dueKeysMap);
+    if (!dueKeys.length) {
+      if (changed) props.setProperty('NO_REPLY_RECHECK_Q', JSON.stringify(q));
+      return { rechecked: 0, keys: [], elapsed_sec: 0 };
+    }
+    // Force-fetch these exact keys + any newly linked IN-* subtasks 1x after 90m
+    var fetchedMain = jiraFetchFullByKeys_(dueKeys);
+    var toUpsert = [];
+    var needSubSet = {};
+    for (var m = 0; m < fetchedMain.length; m++) {
+      var normM = normalizeJiraIssue_(fetchedMain[m], 'MAIN');
+      toUpsert.push(normM);
+      var lks = safeJson_(normM.linked_keys_json, []);
+      for (var l = 0; l < lks.length; l++) {
+        if (String(lks[l]).indexOf('IN-') === 0) needSubSet[lks[l]] = true;
+      }
+    }
+    var subKeysToFetch = Object.keys(needSubSet);
+    if (subKeysToFetch.length) {
+      var fetchedSub = jiraFetchFullByKeys_(subKeysToFetch);
+      for (var s = 0; s < fetchedSub.length; s++) {
+        toUpsert.push(normalizeJiraIssue_(fetchedSub[s], 'SUBTASK'));
+      }
+    }
+    if (toUpsert.length) {
+      upsertIssuesToSheet_(toUpsert);
+      bumpCacheVersion_();
+    }
+    props.setProperty('NO_REPLY_RECHECK_Q', JSON.stringify(q));
+    return { rechecked: dueKeys.length, keys: dueKeys, elapsed_sec: Math.round((Date.now() - t0) / 100) / 10 };
+  } catch (e) {
+    return { rechecked: 0, keys: [], elapsed_sec: 0 };
+  }
+}
+
 function runArchiveRolloverNow() {
   var res = withSyncLock_(function() { return runArchiveRollover_(true); });
   Logger.log('Manual Archive Rollover: ' + JSON.stringify(res));
@@ -2518,18 +2614,49 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       var qsParsed = qsCmt ? parseQsAssessmentTable_(qsCmt.body || '') : null;
       var tQs = qsCmt ? parseIsoDate_(qsCmt.created_utc) : null;
 
-      // METRIC 1: Client Reply (<30m; 21-30m Yellow; >30m Red; Closed w/o Reply -> no_reply_closed)
+      // Check if an assessment subtask was created after this client comment (within 20m, or caught on 90m re-check)
+      var hasSubCreatedForComment = false;
+      if (tClient && subKeys.length) {
+        for (var sck = 0; sck < subKeys.length; sck++) {
+          var sChk = subMap[subKeys[sck]];
+          var sChkDescL = String(sChk.description || '').toLowerCase();
+          if (/handle this gnpa|good feedback from client|review this borderline|dear @sqard|dear @stt|dear @wo/.test(sChkDescL)) continue;
+          var sChkCre = parseIsoDate_(sChk.created_utc);
+          if (sChkCre) {
+            var sDiffSec = (sChkCre.getTime() - tClient.getTime()) / 1000;
+            if (sDiffSec >= -60 && sDiffSec <= NO_REPLY_RECHECK_SEC) {
+              hasSubCreatedForComment = true;
+              break;
+            }
+          }
+        }
+      }
+
+      // METRIC 1: Client Reply (<30m; 21-30m Yellow; >30m Red; Closed w/o Reply OR >=20m w/o subtask -> no_reply_closed + 90m 1x re-check)
       var replyDone = !!(tReply && tClient);
       var isMainClosed = /^(Resolved|Closed|Done|Cancelled)$/.test(m.status || '');
       var replySec = null, replyBucket = 'none';
+      var noReplyReason = '', noReplyRechecked = false;
+      var elapsedSinceCl = tClient ? Math.max(0, (refNow.getTime() - tClient.getTime()) / 1000) : 0;
       if (replyDone) {
         replySec = Math.max(0, (tReply.getTime() - tClient.getTime()) / 1000);
         replyBucket = replySec > SLA_CLIENT_REPLY_SEC ? 'over' : 'within';
       } else if (isMainClosed) {
         replySec = null;
         replyBucket = 'no_reply_closed';
+        noReplyReason = 'closed_no_reply';
+        noReplyRechecked = true;
+      } else if (elapsedSinceCl >= CLIENT_NO_SUBTASK_CUTOFF_SEC && !hasSubCreatedForComment) {
+        // No subtask created within 20m of client comment -> exclude from active/SLA pools, move to No Reply + schedule 1x 90m re-check
+        replySec = null;
+        replyBucket = 'no_reply_closed';
+        noReplyReason = 'no_subtask_20m';
+        noReplyRechecked = elapsedSinceCl >= NO_REPLY_RECHECK_SEC;
+        if (elapsedSinceCl < 86400) {
+          queueNoReplyRecheck90m_(m.key, firstCl.created_utc);
+        }
       } else {
-        replySec = tClient ? Math.max(0, (refNow.getTime() - tClient.getTime()) / 1000) : 0;
+        replySec = elapsedSinceCl;
         if (replySec > SLA_CLIENT_REPLY_SEC) replyBucket = 'over';
         else if (replySec >= WARN_CLIENT_REPLY_SEC) replyBucket = 'warning';
         else replyBucket = 'ongoing';
@@ -2538,7 +2665,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       var subKey = matchedSub ? matchedSub.key : '';
       var subStatus = matchedSub ? matchedSub.status : '';
 
-      // METRIC 2: QS Assessment Table (<10m; 7-10m Yellow; >10m Red)
+      // METRIC 2: QS Assessment Table (<10m; 7-10m Yellow; >10m Red; COO replied w/o QS table -> no_need_assessment)
       var qsDone = !!(tQs && tClient);
       var qsWallSec = qsDone
         ? Math.max(0, (tQs.getTime() - tClient.getTime()) / 1000)
@@ -2556,6 +2683,13 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         qsBucket = qsSec > SLA_QS_TABLE_SEC ? 'over' : 'within';
       } else if (qsDone) {
         qsSec = null; qsBucket = 'none';
+      } else if (replyDone) {
+        // Client commented & COO already replied directly without QS Assessment -> No Need Assessment sub-tab (excluded from QS SLA)
+        qsSec = null;
+        qsBucket = 'no_need_assessment';
+      } else if (replyBucket === 'no_reply_closed') {
+        qsSec = null;
+        qsBucket = 'none';
       } else if (needsQs) {
         qsSec = qsWallSec;
         if (qsSec > SLA_QS_TABLE_SEC) qsBucket = 'over';
@@ -2634,6 +2768,8 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         reply_sec: replySec !== null ? Math.round(replySec * 10) / 10 : null,
         reply_fmt: replySec !== null ? fmtDuration_(replySec) : 'No reply',
         reply_bucket: replyBucket,
+        no_reply_reason: noReplyReason,
+        no_reply_rechecked: noReplyRechecked,
         qs_done: qsDone,
         qs_source: qsSource,
         qs_utc: qsCmt ? (qsCmt.created_utc || '') : '',
@@ -2798,6 +2934,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   var qWarn = countB(cases, 'qs_bucket', 'warning');
   var qWithin = countB(cases, 'qs_bucket', 'within');
   var qOngoing = countB(cases, 'qs_bucket', 'ongoing');
+  var qNoNeed = countB(cases, 'qs_bucket', 'no_need_assessment');
   var qDoneVals = cases.filter(function(c) { return c.qs_done && (c.qs_bucket === 'over' || c.qs_bucket === 'within') && c.qs_sec !== null; }).map(function(c) { return c.qs_sec; });
   var qAvg = avgVals(qDoneVals);
   var qOpenBreach = cases.filter(function(c) { return c.qs_bucket === 'over' && !c.qs_done; }).length;
@@ -2833,7 +2970,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       compliance_pct: qPL.pct, light: qPL.light,
       over_label: '> 10m', warning_label: 'At Risk (7–10m)', within_label: '≤ 10m', ongoing_label: 'On-going',
       over_count: qOver, warning_count: qWarn, within_count: qWithin, ongoing_count: qOngoing,
-      ongoing_breach: qOpenBreach,
+      no_need_assessment_count: qNoNeed, ongoing_breach: qOpenBreach,
       total_count: qOver + qWarn + qWithin + qOngoing,
       subtitle: 'Avg of ' + qDoneVals.length + ' logged assessment tables'
     },
