@@ -2617,3 +2617,157 @@ body::after {
   .mc-title { font-size: 13.5px; }
   .tri-sq.sq-warn b { font-size: 15px; }
 }
+
+/* Centered Progress Loading Modal (Monthly / Custom views — Bright Caro Paper-Matte) */
+.period-loader-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: rgba(28, 25, 21, 0.34);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: plFadeIn 0.16s ease-out;
+}
+.period-loader-backdrop.is-closing {
+  opacity: 0;
+  transition: opacity 0.2s ease-out;
+  pointer-events: none;
+}
+@keyframes plFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.period-loader-card {
+  width: min(410px, calc(100vw - 32px));
+  background: #fbf9f3;
+  border: 2px solid #26221e;
+  border-radius: 14px;
+  padding: 16px 18px 14px;
+  box-shadow: 0 14px 34px rgba(24, 20, 16, 0.24), 0 4px 0 #26221e;
+  color: #1c1915;
+}
+.pl-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.pl-spinner {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 3px solid #e4dfd4;
+  border-top-color: #c63434;
+  animation: plSpin 0.78s linear infinite;
+}
+.period-loader-card.is-done .pl-spinner {
+  border-color: #2f9e54;
+  background: #2f9e54;
+  animation: none;
+  position: relative;
+}
+.period-loader-card.is-done .pl-spinner::after {
+  content: '✓';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 900;
+}
+@keyframes plSpin {
+  to { transform: rotate(360deg); }
+}
+.pl-titles {
+  flex: 1;
+  min-width: 0;
+}
+.pl-title {
+  font-size: 14.5px;
+  font-weight: 900;
+  letter-spacing: -0.01em;
+  color: #1c1915;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pl-sub {
+  font-size: 11.5px;
+  color: #6b645b;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pl-pct {
+  font-family: var(--mono);
+  font-size: 22px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: #c63434;
+  line-height: 1;
+  min-width: 52px;
+  text-align: right;
+}
+.period-loader-card.is-done .pl-pct {
+  color: #2f9e54;
+}
+.pl-track {
+  width: 100%;
+  height: 12px;
+  background: #eae4d8;
+  border: 1px solid #d5cebf;
+  border-radius: 999px;
+  overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(28, 25, 21, 0.12);
+}
+.pl-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background-color: #c63434;
+  background-image: linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.24) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgba(255, 255, 255, 0.24) 50%,
+    rgba(255, 255, 255, 0.24) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 22px 22px;
+  animation: plStripes 0.7s linear infinite;
+  transition: width 0.22s ease-out, background-color 0.2s ease;
+}
+.period-loader-card.is-done .pl-fill {
+  background-color: #2f9e54;
+  background-image: none;
+  animation: none;
+}
+@keyframes plStripes {
+  from { background-position: 0 0; }
+  to { background-position: 22px 0; }
+}
+.pl-foot {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #78716c;
+  font-family: var(--mono);
+}
+.pl-elapsed {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: #44403c;
+}
