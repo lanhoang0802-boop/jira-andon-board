@@ -1763,7 +1763,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
         <div class="client-msg-card">
           <div class="author-banner">
             <span class="author-name">👤 ${esc(cc.author)}${c.client_comments.length > 1 ? ` · #${idx + 1}` : ''}</span>
-            <span class="author-time">🇳🇴 ${esc(cc.created_oslo)} · 🇻🇳 ${esc(cc.created_vn)}</span>
+            <span class="author-time">Norway ${esc(cc.created_oslo)} · VN ${esc(cc.created_vn)}</span>
           </div>
           ${formatRichJiraBody(cc.body, c.task_id)}
         </div>`).join('')
@@ -1773,7 +1773,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
     ? `<div class="apc-reply-card" style="margin-top:0;">
          <div class="author-banner" style="border-bottom-color:#bbf7d0;">
            <span class="author-name" style="color:var(--green);">✉️ ${esc(c.c_reply_author)}</span>
-           <span class="author-time">🇳🇴 ${esc(c.c_reply_oslo)} · 🇻🇳 ${esc(c.c_reply_vn)}</span>
+           <span class="author-time">Norway ${esc(c.c_reply_oslo)} · VN ${esc(c.c_reply_vn)}</span>
          </div>
          ${formatRichJiraBody(c.c_reply_body, c.task_id)}
        </div>`
@@ -1781,7 +1781,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
       ? `<div class="apc-reply-card" style="margin-top:0;background:#f5f3ec;border-color:#d5d0c5;border-left-color:#78716c;">
            <strong style="color:#44403c;font-size:13.5px;">${c.no_reply_reason === 'no_subtask_20m' ? '📋 No Assessment Subtask Within 20m (Excluded from SLA)' : '📋 Closed Without COO Reply (Excluded from SLA)'}</strong>
            <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
-             Task Status: <b>${esc(c.status)}</b> · Client Comment: <b>🇻🇳 ${esc(c.client_comment_vn)}</b><br>
+             Task Status: <b>${esc(c.status)}</b> · Client Comment: <b>VN ${esc(c.client_comment_vn)}</b><br>
              ${c.no_reply_reason === 'no_subtask_20m'
                ? (c.no_reply_rechecked
                    ? '✓ Re-checked after 90 minutes — no reply or assessment subtask created; stays in No Reply.'
@@ -1792,7 +1792,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
       : `<div class="apc-reply-card waiting" style="margin-top:0;">
          <strong style="color:var(--amber);font-size:13.5px;">⏳ Waiting for APC Reply to Client</strong>
          <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
-           Client Comment Time: <b>🇳🇴 ${esc(c.client_comment_oslo)} · 🇻🇳 ${esc(c.client_comment_vn)}</b><br>
+           Client Comment Time: <b>Norway ${esc(c.client_comment_oslo)} · VN ${esc(c.client_comment_vn)}</b><br>
            Live Elapsed: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="reply">${fmtSec(lv.replySec)}</b> (SOP Target &lt; 30m)
          </div>
        </div>`;
@@ -1808,7 +1808,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
           <span class="cdc-idx-badge">#${idx}</span>
           <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task ${esc(c.task_id)} in Jira">📋 ${esc(c.task_id)} ↗</a>
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
-          <span class="cdc-inline-time" title="Client Comment (VN): ${esc(c.client_comment_vn || '—')}${c.c_reply_done ? ' → Reply (VN): ' + esc(c.c_reply_vn) : ''}">🇻🇳 ${esc(shortVnStamp(c.client_comment_vn))}${c.c_reply_done ? ` → ${esc(shortVnStamp(c.c_reply_vn))}` : (isNoReplyClosed ? ` · ${esc(c.status)}` : ' → waiting')}</span>
+          <span class="cdc-inline-time" title="Client Comment (VN): ${esc(c.client_comment_vn || '—')}${c.c_reply_done ? ' → Reply (VN): ' + esc(c.c_reply_vn) : ''}">VN ${esc(shortVnStamp(c.client_comment_vn))}${c.c_reply_done ? ` → ${esc(shortVnStamp(c.c_reply_vn))}` : (isNoReplyClosed ? ` · ${esc(c.status)}` : ' → waiting')}</span>
           <span class="cdc-inline-snip" title="${esc(c.client_comment_snippet || '')}">${esc(c.client_comment_snippet || '')}</span>
         </div>
         <div class="cdc-head-right">
@@ -1828,7 +1828,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
                 <span>👤 Client Comment</span>
                 <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>
               </div>
-              <span class="author-time">🇳🇴 ${esc(c.client_comment_oslo || '—')}</span>
+              <span class="author-time">Norway ${esc(c.client_comment_oslo || '—')}</span>
             </div>
             <div class="cdc-pane-content">${clientHtml}</div>
           </div>
@@ -1836,7 +1836,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
           <div class="cdc-pane">
             <div class="cdc-pane-bar qs-bar">
               <div class="cdc-pane-title"><span>✉️ APC Reply to Client</span></div>
-              <span class="author-time">${c.c_reply_done ? '🇳🇴 ' + esc(c.c_reply_oslo) : 'Waiting...'}</span>
+              <span class="author-time">${c.c_reply_done ? 'Norway ' + esc(c.c_reply_oslo) : 'Waiting...'}</span>
             </div>
             <div class="cdc-pane-content">${replyHtml}</div>
           </div>
@@ -1871,7 +1871,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
         <div class="client-msg-card">
           <div class="author-banner">
             <span class="author-name">👤 ${esc(cc.author)}${c.client_comments.length > 1 ? ` · #${idx + 1}` : ''}</span>
-            <span class="author-time">🇳🇴 ${esc(cc.created_oslo)} · 🇻🇳 ${esc(cc.created_vn)}</span>
+            <span class="author-time">Norway ${esc(cc.created_oslo)} · VN ${esc(cc.created_vn)}</span>
           </div>
           ${formatRichJiraBody(cc.body, c.task_id)}
         </div>`).join('')
@@ -1881,14 +1881,14 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
   const qsBodyHtml = c.qs_raw_body
     ? `<div class="author-banner">
          <span class="author-name">🛡️ ${esc(c.qs_author || 'QS Operator')}</span>
-         <span class="author-time">🇳🇴 ${esc(c.qs_oslo)} · 🇻🇳 ${esc(c.qs_vn)}</span>
+         <span class="author-time">Norway ${esc(c.qs_oslo)} · VN ${esc(c.qs_vn)}</span>
        </div>
        ${formatRichJiraBody(c.qs_raw_body, qsFocusKey)}`
     : isNoNeed
       ? `<div class="apc-reply-card" style="margin-top:0;background:#f5f3ec;border-color:#d5d0c5;border-left-color:#78716c;">
            <strong style="color:#44403c;font-size:13.5px;">📋 No Need Assessment (COO Replied Directly)</strong>
            <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
-             Replied by <b>${esc(c.c_reply_author || 'COO')}</b> at <b>🇻🇳 ${esc(c.c_reply_vn || '—')}</b> (${esc(c.reply_fmt || '')}) without QS Assessment Table — excluded from QS SLA.
+             Replied by <b>${esc(c.c_reply_author || 'COO')}</b> at <b>VN ${esc(c.c_reply_vn || '—')}</b> (${esc(c.reply_fmt || '')}) without QS Assessment Table — excluded from QS SLA.
            </div>
            ${c.c_reply_body ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d5d0c5;">${formatRichJiraBody(c.c_reply_body, c.task_id)}</div>` : ''}
          </div>`
@@ -1908,7 +1908,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
           <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
           ${subLink}
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
-          <span class="cdc-inline-time" title="Comment (VN): ${esc(c.client_comment_vn || '—')}${c.qs_done ? ' → QS (VN): ' + esc(c.qs_vn) : (isNoNeed ? ' → COO Reply (VN): ' + esc(c.c_reply_vn || '—') : '')}">🇻🇳 ${esc(shortVnStamp(c.client_comment_vn))}${c.qs_done ? ` → ${esc(shortVnStamp(c.qs_vn))}` : (isNoNeed ? ` → ${esc(shortVnStamp(c.c_reply_vn))} (COO)` : ' → waiting')}</span>
+          <span class="cdc-inline-time" title="Comment (VN): ${esc(c.client_comment_vn || '—')}${c.qs_done ? ' → QS (VN): ' + esc(c.qs_vn) : (isNoNeed ? ' → COO Reply (VN): ' + esc(c.c_reply_vn || '—') : '')}">VN ${esc(shortVnStamp(c.client_comment_vn))}${c.qs_done ? ` → ${esc(shortVnStamp(c.qs_vn))}` : (isNoNeed ? ` → ${esc(shortVnStamp(c.c_reply_vn))} (COO)` : ' → waiting')}</span>
           <span class="cdc-inline-snip" title="${esc(isNoNeed ? (c.c_reply_author || 'COO replied') : (c.qs_author || ''))}">${esc(isNoNeed ? 'COO replied · No QS needed' : (c.qs_author || ''))}</span>
         </div>
         <div class="cdc-head-right">
@@ -1927,7 +1927,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
                 <span>👤 Client Comment (Start)</span>
                 <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>
               </div>
-              <span class="author-time">🇳🇴 ${esc(c.client_comment_oslo || '—')}</span>
+              <span class="author-time">Norway ${esc(c.client_comment_oslo || '—')}</span>
             </div>
             <div class="cdc-pane-content">${clientHtml}</div>
           </div>
@@ -1939,7 +1939,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
                 ${subLink}
                 ${qt && qt.has_time ? `<span class="lag-pill ${qLag}">Total Time-spent: ${esc(qt.total_log_fmt)}</span>` : ''}
               </div>
-              <span class="author-time">${c.qs_done ? '🇳🇴 ' + esc(c.qs_oslo) : (isNoNeed ? 'No QS needed' : 'Waiting...')}</span>
+              <span class="author-time">${c.qs_done ? 'Norway ' + esc(c.qs_oslo) : (isNoNeed ? 'No QS needed' : 'Waiting...')}</span>
             </div>
             <div class="cdc-pane-content">${qsBodyHtml}</div>
           </div>
@@ -1976,7 +1976,7 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
              ${subLink}
              ${qt && qt.et ? `<span class="lag-pill lag-blue">ET: ${esc(qt.et)}</span>` : ''}
            </div>
-           <span class="author-time">${esc(c.qs_author || '')} · 🇳🇴 ${esc(c.qs_oslo || '—')}</span>
+           <span class="author-time">${esc(c.qs_author || '')} · Norway ${esc(c.qs_oslo || '—')}</span>
          </div>
          <div class="cdc-pane-content">${formatRichJiraBody(c.qs_raw_body, fixFocusKey)}</div>
        </div>`
@@ -1991,7 +1991,7 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
           <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
           <span class="lag-pill lag-gray">${esc(c.subtask_status)}</span>
-          <span class="cdc-inline-time" title="QS (VN): ${esc(c.qs_vn || '—')} → Close (VN): ${esc(c.subtask_resolved_vn || 'Editing')}">🇻🇳 ${esc(shortVnStamp(c.qs_vn))} → ${c.fix_done ? esc(shortVnStamp(c.subtask_resolved_vn)) : 'editing'}</span>
+          <span class="cdc-inline-time" title="QS (VN): ${esc(c.qs_vn || '—')} → Close (VN): ${esc(c.subtask_resolved_vn || 'Editing')}">VN ${esc(shortVnStamp(c.qs_vn))} → ${c.fix_done ? esc(shortVnStamp(c.subtask_resolved_vn)) : 'editing'}</span>
           <span class="cdc-inline-meta">Out: <b>${esc(outLabel)}</b> · Edit: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix_raw">${fmtSec(lv.fixSec)}</b></span>
         </div>
         <div class="cdc-head-right">
@@ -2157,7 +2157,7 @@ function renderDossier() {
             <div class="client-msg-card" style="margin-bottom:10px;">
               <div class="author-banner">
                 <span class="author-name">[${esc(m.category_label)}] ${esc(m.author)}</span>
-                <span class="author-time">🇳🇴 ${esc(m.created_oslo)} · 🇻🇳 ${esc(m.created_vn)}</span>
+                <span class="author-time">Norway ${esc(m.created_oslo)} · VN ${esc(m.created_vn)}</span>
               </div>
               ${formatRichJiraBody(m.body)}
             </div>`).join('') : '<div style="color:var(--muted)">No comments recorded.</div>'
@@ -2167,7 +2167,7 @@ function renderDossier() {
     tabBody = !Array.isArray(hist)
       ? `<div class="sh-section"><h4>📜 Jira Changelog History</h4><div style="color:var(--muted);padding:12px 0;">⏳ Loading full changelog from Google Sheet...</div></div>`
       : `<div class="sh-section"><h4>📜 Jira Changelog History (${hist.length})</h4>` + (
-          hist.length ? `<div class="qs-tbl-wrap"><table class="qs-tbl"><thead><tr><th>Time (Oslo)</th><th>Author</th><th>Field</th><th>From → To</th></tr></thead><tbody>` +
+          hist.length ? `<div class="qs-tbl-wrap"><table class="qs-tbl"><thead><tr><th>Time (Norway)</th><th>Author</th><th>Field</th><th>From → To</th></tr></thead><tbody>` +
             hist.map(h => `<tr><td style="font-family:var(--mono);white-space:nowrap">${esc(h.at_oslo)}</td><td>${esc(h.author)}</td><td><b>${esc(h.field)}</b></td><td>${esc(h.from)} → <b>${esc(h.to)}</b></td></tr>`).join('') +
             `</tbody></table></div>` : '<div style="color:var(--muted)">No history rows captured.</div>'
         ) + `</div>`;
@@ -2194,17 +2194,17 @@ function renderDossier() {
     <div class="milestones">
       <div class="ms-box ok">
         <div class="ms-lbl">1. Client Comment</div>
-        <div class="ms-time">🇳🇴 ${esc(c.client_comment_oslo || '—')}</div>
+        <div class="ms-time">Norway ${esc(c.client_comment_oslo || '—')}</div>
         <div class="ms-val" style="color:var(--blue)">Logged ✓</div>
       </div>
       <div class="ms-box ${msCls(c.qs_bucket, lv.qsSec, 600)}">
         <div class="ms-lbl">2. QS Table (&lt;10m)</div>
-        <div class="ms-time">${c.qs_done ? '🇳🇴 ' + esc(c.qs_oslo) : 'Waiting...'}</div>
+        <div class="ms-time">${c.qs_done ? 'Norway ' + esc(c.qs_oslo) : 'Waiting...'}</div>
         <div class="ms-val">${c.qs_bucket === 'none' ? '—' : fmtSec(lv.qsSec)}</div>
       </div>
       <div class="ms-box ${msCls(c.reply_bucket, lv.replySec, 1800)}">
         <div class="ms-lbl">3. C- Reply (&lt;30m)</div>
-        <div class="ms-time">${c.c_reply_done ? '🇳🇴 ' + esc(c.c_reply_oslo) : 'Waiting...'}</div>
+        <div class="ms-time">${c.c_reply_done ? 'Norway ' + esc(c.c_reply_oslo) : 'Waiting...'}</div>
         <div class="ms-val">${c.reply_bucket === 'none' ? '—' : fmtSec(lv.replySec)}</div>
       </div>
       <div class="ms-box ${msCls(c.fix_bucket, lv.fixSpeedSec, 420)}">
@@ -2231,7 +2231,7 @@ function updateClocks() {
   const now = new Date();
   const oslo = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Oslo', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(now);
   const vn = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(now);
-  document.getElementById('dualClocks').textContent = `🇻🇳 ${vn}  |  🇳🇴 ${oslo}`;
+  document.getElementById('dualClocks').textContent = `VN ${vn}  |  Norway ${oslo}`;
 }
 
 setInterval(() => {
