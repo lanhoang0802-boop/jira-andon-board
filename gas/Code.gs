@@ -21,6 +21,9 @@
  */
 
 var DEFAULT_SPREADSHEET_ID = '1YMMCCF4CUniIRaE_1fO5x8zHI3heoX6EbMF6WYRpLOM';
+var DEFAULT_ARCHIVE_2026_ID = '1rRQxAMxdWvVwjboeRf2pLj9JUtcEHP00KM58OHYL8iw';
+var ARCHIVE_BUFFER_MONTHS = 2;           // Always keep at least 2 newest months in live Andon_Issues
+var ARCHIVE_TRIGGER_MONTHS = 4;          // When live Andon_Issues reaches 4 months, move oldest 2 to Archive on final days of 4th month
 var SHEET_ISSUES = 'Andon_Issues';
 var SHEET_RECENT = 'Andon_Recent'; // Hot 3-day window for instant Daily loads (no 1800-row scan!)
 var SHEET_META = 'Andon_Meta';
@@ -277,6 +280,15 @@ function runScheduledDeltaCore_(slotTag) {
         var catRes = syncFieldCatalog_();
         props.setProperty('LAST_FIELD_CATALOG_VN', todayVn);
         appendEventLog_('FIELD_CATALOG', catRes.elapsed_sec, 1, 'Synced ' + catRes.count + ' Jira fields', '');
+      }
+      // Once-a-day check (final 4 days of month only): if Andon_Issues reaches 4 months, merge oldest 2 into Jira_Archive_YYYY!
+      var lastRollVn = String(props.getProperty('LAST_ROLLOVER_CHECK_VN') || '');
+      if (lastRollVn !== todayVn) {
+        var rollRes = runArchiveRollover_(false);
+        props.setProperty('LAST_ROLLOVER_CHECK_VN', todayVn);
+        if (rollRes && rollRes.rolled) {
+          appendEventLog_('ARCHIVE_ROLLOVER', rollRes.elapsed_sec, 0, rollRes.summary, '');
+        }
       }
       return syncRecentDelta_(DELTA_LOOKBACK_MIN);
     });
@@ -2072,24 +2084,210 @@ function monthsInRange_(startVn, endVn) {
   return out;
 }
 
+function getArchiveSpreadsheetForYear_(yr) {
+  var props = PropertiesService.getScriptProperties();
+  var extId = props.getProperty('ARCHIVE_' + yr + '_SPREADSHEET_ID')
+    || (String(yr) === '2026' ? DEFAULT_ARCHIVE_2026_ID : '')
+    || props.getProperty('ARCHIVE_SPREADSHEET_ID')
+    || '';
+  if (!extId) return null;
+  if (_EXEC_ARCHIVE_SS_CACHE[extId] === undefined) {
+    try { _EXEC_ARCHIVE_SS_CACHE[extId] = SpreadsheetApp.openById(extId); } catch (e) { _EXEC_ARCHIVE_SS_CACHE[extId] = null; }
+  }
+  return _EXEC_ARCHIVE_SS_CACHE[extId];
+}
+
 function findArchiveSheetForMonth_(yyyyMm) {
   var tabName = 'Issues_' + String(yyyyMm).replace('-', '_');
   var mainSs = getSpreadsheet_();
   var sh = mainSs.getSheetByName(tabName);
   if (sh) return sh;
 
-  // Optional external archive spreadsheet (Script Properties: ARCHIVE_2026_SPREADSHEET_ID or ARCHIVE_SPREADSHEET_ID)
-  var props = PropertiesService.getScriptProperties();
   var yr = String(yyyyMm).slice(0, 4);
-  var extId = props.getProperty('ARCHIVE_' + yr + '_SPREADSHEET_ID') || props.getProperty('ARCHIVE_SPREADSHEET_ID') || '';
-  if (extId) {
-    if (!_EXEC_ARCHIVE_SS_CACHE[extId]) {
-      try { _EXEC_ARCHIVE_SS_CACHE[extId] = SpreadsheetApp.openById(extId); } catch (e) { _EXEC_ARCHIVE_SS_CACHE[extId] = null; }
-    }
-    var extSs = _EXEC_ARCHIVE_SS_CACHE[extId];
-    if (extSs) return extSs.getSheetByName(tabName);
-  }
+  var extSs = getArchiveSpreadsheetForYear_(yr);
+  if (extSs) return extSs.getSheetByName(tabName);
   return null;
+}
+
+function isoUtcToVnMonth_(isoStr) {
+  var dt = parseIsoDate_(isoStr);
+  if (!dt) return '';
+  return fmtDateTz_(dt, 'Asia/Ho_Chi_Minh', 'yyyy-MM');
+}
+
+function mergeRowsIntoArchiveTab_(archSs, yyyyMm, incomingRows) {
+  var tabName = 'Issues_' + String(yyyyMm).replace('-', '_');
+  var nCols = ISSUE_HEADERS.length;
+  var sh = archSs.getSheetByName(tabName);
+  if (!sh) {
+    sh = archSs.insertSheet(tabName);
+    if (sh.getMaxColumns() < nCols) {
+      sh.insertColumnsAfter(sh.getMaxColumns(), nCols - sh.getMaxColumns());
+    }
+    sh.getRange(1, 1, 1, nCols).setValues([ISSUE_HEADERS]);
+    sh.setFrozenRows(1);
+  } else {
+    if (sh.getMaxColumns() < nCols) {
+      sh.insertColumnsAfter(sh.getMaxColumns(), nCols - sh.getMaxColumns());
+    }
+    if (sh.getLastRow() === 0 || sh.getLastColumn() < nCols) {
+      sh.getRange(1, 1, 1, nCols).setValues([ISSUE_HEADERS]);
+      sh.setFrozenRows(1);
+    }
+  }
+
+  // Smart merge by Jira key: keep whichever copy has the newer updated_utc (handles late edits cleanly!)
+  var lastRow = sh.getLastRow();
+  var matrix = [];
+  var idxByKey = {};
+  if (lastRow >= 2) {
+    var readCols = Math.max(1, Math.min(sh.getLastColumn(), nCols));
+    var existing = sh.getRange(2, 1, lastRow - 1, readCols).getValues();
+    for (var i = 0; i < existing.length; i++) {
+      var padded = padRowToWidth_(existing[i], nCols);
+      var ek = String(padded[0] || '').trim();
+      if (!ek) continue;
+      idxByKey[ek] = matrix.length;
+      matrix.push(padded);
+    }
+  }
+
+  var added = 0, updated = 0, keptExisting = 0;
+  for (var j = 0; j < incomingRows.length; j++) {
+    var row = padRowToWidth_(incomingRows[j], nCols);
+    var k = String(row[0] || '').trim();
+    if (!k) continue;
+    var incUp = String(row[11] || '');
+    if (idxByKey[k] !== undefined) {
+      var curRow = matrix[idxByKey[k]];
+      var curUp = String(curRow[11] || '');
+      if (!curUp || (incUp && incUp >= curUp)) {
+        matrix[idxByKey[k]] = row;
+        updated++;
+      } else {
+        keptExisting++;
+      }
+    } else {
+      idxByKey[k] = matrix.length;
+      matrix.push(row);
+      added++;
+    }
+  }
+
+  if (matrix.length) {
+    sh.getRange(2, 1, matrix.length, nCols).setValues(matrix);
+  }
+  return { tab: tabName, total: matrix.length, added: added, updated: updated, keptExisting: keptExisting };
+}
+
+function runArchiveRolloverNow() {
+  var res = withSyncLock_(function() { return runArchiveRollover_(true); });
+  Logger.log('Manual Archive Rollover: ' + JSON.stringify(res));
+  return res;
+}
+
+/**
+ * 2-Month Buffer / 4-Month Automatic Archive Rollover:
+ * - Always keeps at least the 2 newest months in live Andon_Issues.
+ * - During the final 4 days of a month (or when forceNow=true), if Andon_Issues spans >= 4 distinct months,
+ *   merges the oldest months into Issues_YYYY_MM inside Jira_Archive_YYYY (preserving fresher updates by key + updated_utc),
+ *   registers them in Andon_Meta, and ONLY after archive writes succeed prunes them from live Andon_Issues.
+ */
+function runArchiveRollover_(forceNow) {
+  var t0 = Date.now();
+  var now = new Date();
+  var todayVn = fmtDateTz_(now, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  var p = todayVn.split('-');
+  var yrNow = Number(p[0]), moNow = Number(p[1]), dayNow = Number(p[2]);
+  var daysInMonth = new Date(yrNow, moNow, 0).getDate();
+
+  // Only run during the final 4 days of the month unless manually forced
+  if (!forceNow && dayNow < (daysInMonth - 3)) {
+    return { rolled: false, reason: 'not_month_end' };
+  }
+
+  var sheets = ensureSheets_();
+  var shIssues = sheets.shIssues;
+  var lastRow = shIssues.getLastRow();
+  if (lastRow < 2) return { rolled: false, reason: 'empty' };
+
+  // Fast 2-column scan first (created_utc + updated_utc) to see how many distinct VN months live in Andon_Issues
+  var nRows = lastRow - 1;
+  var crVals = shIssues.getRange(2, 11, nRows, 1).getValues();
+  var upVals = shIssues.getRange(2, 12, nRows, 1).getValues();
+  var monthSet = {};
+  var rowMonths = [];
+  for (var i = 0; i < nRows; i++) {
+    var ym = isoUtcToVnMonth_(upVals[i][0]) || isoUtcToVnMonth_(crVals[i][0]) || '';
+    rowMonths.push(ym);
+    if (ym && /^\d{4}-\d{2}$/.test(ym)) monthSet[ym] = true;
+  }
+
+  var sortedMonths = Object.keys(monthSet).sort();
+  if (sortedMonths.length < ARCHIVE_TRIGGER_MONTHS) {
+    return { rolled: false, reason: 'below_4_months', months: sortedMonths };
+  }
+
+  // Keep the 2 newest months in live Andon_Issues; archive all older months (typically oldest 2 months)
+  var keepMonths = sortedMonths.slice(sortedMonths.length - ARCHIVE_BUFFER_MONTHS);
+  var archiveMonths = sortedMonths.slice(0, sortedMonths.length - ARCHIVE_BUFFER_MONTHS);
+  var archiveSet = {};
+  for (var am = 0; am < archiveMonths.length; am++) archiveSet[archiveMonths[am]] = true;
+
+  // Read full 56-column rows from Andon_Issues
+  var nCols = ISSUE_HEADERS.length;
+  var readCols = Math.max(1, Math.min(shIssues.getLastColumn(), nCols));
+  var allRows = shIssues.getRange(2, 1, nRows, readCols).getValues();
+
+  var rowsByArchMonth = {};
+  var keptRows = [];
+  for (var r = 0; r < allRows.length; r++) {
+    var rYm = rowMonths[r];
+    if (rYm && archiveSet[rYm]) {
+      if (!rowsByArchMonth[rYm]) rowsByArchMonth[rYm] = [];
+      rowsByArchMonth[rYm].push(allRows[r]);
+    } else {
+      keptRows.push(padRowToWidth_(allRows[r], nCols));
+    }
+  }
+
+  // Merge each archived month into its Archive Spreadsheet FIRST (abort pruning if any archive sheet is missing!)
+  var results = [];
+  var archivedMetaList = [];
+  try { archivedMetaList = JSON.parse(readMetaMap_().archived_months || '[]'); } catch (e) {}
+
+  for (var aIdx = 0; aIdx < archiveMonths.length; aIdx++) {
+    var mKey = archiveMonths[aIdx];
+    var mRows = rowsByArchMonth[mKey] || [];
+    if (!mRows.length) continue;
+    var archSs = getArchiveSpreadsheetForYear_(mKey.slice(0, 4));
+    if (!archSs) {
+      throw new Error('Archive spreadsheet not configured for year ' + mKey.slice(0, 4) + ' — rollover aborted safely without deleting any live rows.');
+    }
+    var mRes = mergeRowsIntoArchiveTab_(archSs, mKey, mRows);
+    results.push(mRes);
+
+    // Register month range in Andon_Meta so website reads it from archive with zero Fetch & Merge
+    var mp = mKey.split('-');
+    var lastDayM = new Date(Number(mp[0]), Number(mp[1]), 0).getDate();
+    recordCoveredRange_(mKey + '-01', mKey + '-' + (lastDayM < 10 ? '0' : '') + lastDayM);
+    if (archivedMetaList.indexOf(mKey) < 0) archivedMetaList.push(mKey);
+  }
+
+  archivedMetaList.sort();
+  writeMeta_('archived_months', JSON.stringify(archivedMetaList));
+
+  // All archive merges succeeded -> safely rewrite live Andon_Issues with ONLY the 2 newest buffer months!
+  shIssues.clearContents();
+  shIssues.getRange(1, 1, 1, nCols).setValues([ISSUE_HEADERS]);
+  if (keptRows.length) {
+    shIssues.getRange(2, 1, keptRows.length, nCols).setValues(keptRows);
+  }
+  bumpCacheVersion_();
+
+  var elapsed = Math.round((Date.now() - t0) / 100) / 10;
+  var summary = 'Archived [' + archiveMonths.join(',') + '] -> kept [' + keepMonths.join(',') + '] (' + keptRows.length + ' live rows); ' + JSON.stringify(results);
+  return { rolled: true, archived_months: archiveMonths, kept_months: keepMonths, kept_rows: keptRows.length, details: results, elapsed_sec: elapsed, summary: summary };
 }
 
 function mergeIssueMap_(target, source) {
@@ -2141,23 +2339,35 @@ function recordCoveredRange_(startVn, endVn) {
 }
 
 function isRangeCovered_(startVn, endVn) {
-  // 1. Check if every requested month already has a dedicated Issues_YYYY_MM archive tab!
-  var months = monthsInRange_(startVn, endVn);
-  if (months.length) {
-    var allArchived = true;
-    for (var m = 0; m < months.length; m++) {
-      if (!findArchiveSheetForMonth_(months[m])) { allArchived = false; break; }
-    }
-    if (allArchived) return true;
-  }
-  // 2. Fallback: check Andon_Meta.covered_ranges
   var meta = readMetaMap_();
   var list = [];
   try { list = JSON.parse(meta.covered_ranges || '[]'); } catch (e) {}
+
+  // Fast exact single-range coverage check
   for (var i = 0; i < list.length; i++) {
     if (list[i][0] <= startVn && list[i][1] >= endVn) return true;
   }
-  return false;
+
+  // Month-by-month coverage check (supports cross-sheet ranges half in Archive + half in live Andon_Issues!)
+  var months = monthsInRange_(startVn, endVn);
+  if (!months.length) return false;
+  var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  for (var m = 0; m < months.length; m++) {
+    var ym = months[m];
+    if (findArchiveSheetForMonth_(ym)) continue;
+    var mp = ym.split('-');
+    var lastD = new Date(Number(mp[0]), Number(mp[1]), 0).getDate();
+    var mStart = (ym + '-01') > startVn ? (ym + '-01') : startVn;
+    var mEndFull = ym + '-' + (lastD < 10 ? '0' : '') + lastD;
+    var mEnd = mEndFull < endVn ? mEndFull : endVn;
+    if (mEnd > todayVn) mEnd = todayVn;
+    var coveredM = false;
+    for (var j = 0; j < list.length; j++) {
+      if (list[j][0] <= mStart && list[j][1] >= mEnd) { coveredM = true; break; }
+    }
+    if (!coveredM) return false;
+  }
+  return true;
 }
 
 // ============================================================================
