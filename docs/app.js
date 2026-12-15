@@ -189,6 +189,49 @@ function clearClientPeriodCache() {
 
 const INFLIGHT_PROGRESS = new Map(); // cacheKey -> Set<fn(stage, receivedBytes, totalBytes)>
 
+// Global live sync/quota state so switching to cached Week/Month/Custom never downgrades live health to stale cached timestamps
+const LIVE_META = {
+  sync: null,
+  quota: null,
+  fetchedAtMs: 0,
+  lastSyncMs: 0,
+};
+
+function recordLatestLiveMeta(payload, fetchedAtMs = Date.now()) {
+  if (!payload) return;
+  const s = payload.sync;
+  const q = payload.quota;
+  const sMs = s && s.last_sync_utc ? Date.parse(s.last_sync_utc) : 0;
+  if (s && (!LIVE_META.sync || (sMs && sMs >= LIVE_META.lastSyncMs) || (!sMs && fetchedAtMs >= LIVE_META.fetchedAtMs))) {
+    LIVE_META.sync = s;
+    LIVE_META.fetchedAtMs = fetchedAtMs;
+    if (sMs) LIVE_META.lastSyncMs = sMs;
+  }
+  if (q && (!LIVE_META.quota || (q.runs_today || 0) >= (LIVE_META.quota.runs_today || 0) || (q.date_vn || '') > (LIVE_META.quota.date_vn || ''))) {
+    LIVE_META.quota = q;
+  }
+}
+
+function getEffectiveLiveSync() {
+  const pSync = STATE.payload?.sync || null;
+  const pMs = pSync && pSync.last_sync_utc ? Date.parse(pSync.last_sync_utc) : 0;
+  const useGlobal = LIVE_META.sync && (!pSync || LIVE_META.lastSyncMs > pMs);
+  const sync = useGlobal ? LIVE_META.sync : (pSync || {});
+  const baseAtMs = useGlobal ? LIVE_META.fetchedAtMs : STATE.fetchedAtMs;
+  let age = null;
+  if (sync.sync_age_sec != null && baseAtMs) {
+    age = sync.sync_age_sec + Math.max(0, Math.floor((Date.now() - baseAtMs) / 1000));
+  } else if (sync.last_sync_utc) {
+    const t = Date.parse(sync.last_sync_utc);
+    if (!isNaN(t)) age = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  }
+  const pQuota = STATE.payload?.quota || null;
+  const quota = (LIVE_META.quota && (!pQuota || (LIVE_META.quota.runs_today || 0) >= (pQuota.runs_today || 0)))
+    ? LIVE_META.quota
+    : pQuota;
+  return { sync, quota, age };
+}
+
 function emitFetchProgress(key, stage, rec = 0, tot = 0) {
   const subs = INFLIGHT_PROGRESS.get(key);
   if (!subs) return;
@@ -449,6 +492,7 @@ async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
     if (seq !== _fetchSeq) return; // Ignore stale response if user already switched tabs
     STATE.payload = data;
     STATE.fetchedAtMs = Date.now();
+    recordLatestLiveMeta(data, STATE.fetchedAtMs);
     _consecutivePollErrs = 0;
     if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
     hideNotice();
@@ -967,9 +1011,9 @@ function renderAll() {
 
 function renderHeader() {
   const p = STATE.payload;
-  const sync = p.sync || {};
+  recordLatestLiveMeta(p, STATE.fetchedAtMs || Date.now());
+  const { sync, quota: effQuota, age } = getEffectiveLiveSync();
   const badge = document.getElementById('syncBadge');
-  const age = sync.sync_age_sec != null ? sync.sync_age_sec + Math.floor(getTickDeltaSec()) : null;
   if (sync.error) {
     badge.innerHTML = `<i class="sync-dot err"></i> Sync warning`;
   } else if (age != null) {
@@ -996,7 +1040,7 @@ function renderHeader() {
   // Turns SOLID RED ONLY when Google returns a quota error OR auto-sync actually stops (>15m stale / no sync)!
   const qEl = document.getElementById('quotaPill');
   if (qEl) {
-    const q = p.quota;
+    const q = effQuota;
     if (q) {
       const usedMin = Number(q.used_min || 0);
       const runsToday = Number(q.runs_today || 0);
@@ -1165,7 +1209,7 @@ function renderOverviewCards() {
  * (up to 19px, down to 9.5px) that fits its exact card width without ANY cropping/ellipsis.
  */
 function fitOverviewAvgTexts() {
-  const rows = document.querySelectorAll('#kpiGrid .kc-avg-row');
+  const rows = document.querySelectorAll('#cardsGrid .kc-avg-row');
   rows.forEach(row => {
     const valEl = row.querySelector('.mc-avg-val');
     if (!valEl) return;
@@ -2250,7 +2294,7 @@ function scheduleNextPoll() {
     if (!document.hidden) {
       await fetchAndon(false, true);
       if (STATE.payload && !_consecutivePollErrs) {
-        const age = STATE.payload.sync?.sync_age_sec;
+        const { age } = getEffectiveLiveSync();
         showNotice(`✓ Refreshed${age != null ? ` · Jira ${age}s ago` : ''}`, 'ok');
         setTimeout(() => hideNotice(), 1800);
       }
@@ -2278,8 +2322,8 @@ window.addEventListener('resize', () => {
 if (typeof ResizeObserver !== 'undefined') {
   const tbEl = document.querySelector('.topbar');
   if (tbEl) new ResizeObserver(updateTopbarHeightVar).observe(tbEl);
-  const kpiEl = document.getElementById('kpiGrid');
-  if (kpiEl) new ResizeObserver(() => requestAnimationFrame(fitOverviewAvgTexts)).observe(kpiEl);
+  const cardsEl = document.getElementById('cardsGrid');
+  if (cardsEl) new ResizeObserver(() => requestAnimationFrame(fitOverviewAvgTexts)).observe(cardsEl);
 }
 
 updateTopbarHeightVar();
