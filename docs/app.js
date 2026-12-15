@@ -187,8 +187,20 @@ function clearClientPeriodCache() {
   } catch (_) {}
 }
 
-function fetchPeriodData(mode, start, end, bustCache = false) {
+const INFLIGHT_PROGRESS = new Map(); // cacheKey -> Set<fn(stage, receivedBytes, totalBytes)>
+
+function emitFetchProgress(key, stage, rec = 0, tot = 0) {
+  const subs = INFLIGHT_PROGRESS.get(key);
+  if (!subs) return;
+  subs.forEach(fn => { try { fn(stage, rec, tot); } catch (_) {} });
+}
+
+function fetchPeriodData(mode, start, end, bustCache = false, onProgress = null) {
   const key = periodCacheKey(mode, start, end);
+  if (onProgress) {
+    if (!INFLIGHT_PROGRESS.has(key)) INFLIGHT_PROGRESS.set(key, new Set());
+    INFLIGHT_PROGRESS.get(key).add(onProgress);
+  }
   if (!bustCache && INFLIGHT_FETCHES.has(key)) return INFLIGHT_FETCHES.get(key);
 
   const prom = (async () => {
@@ -200,13 +212,37 @@ function fetchPeriodData(mode, start, end, bustCache = false) {
     const url = GAS_URL
       ? `${GAS_URL}?action=andon&${qs}${bust}`
       : `${API_BASE}/api/andon?${qs}${bust}`;
+    emitFetchProgress(key, 'waiting', 0, 0);
     const res = await fetch(url, GAS_URL ? {} : { cache: 'no-store' });
-    const data = await res.json();
+
+    let data;
+    if (res.body && typeof res.body.getReader === 'function') {
+      const totalBytes = parseInt(res.headers.get('content-length') || '0', 10) || 0;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let received = 0;
+      let text = '';
+      emitFetchProgress(key, 'download', 0, totalBytes);
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += value.byteLength;
+        text += decoder.decode(value, { stream: true });
+        emitFetchProgress(key, 'download', received, totalBytes);
+      }
+      text += decoder.decode();
+      emitFetchProgress(key, 'parsing', received, totalBytes);
+      data = JSON.parse(text);
+    } else {
+      data = await res.json();
+    }
+
     if (!data.ok) throw new Error(data.error || 'Failed to load Andon data');
     writeCachedPeriod(key, data);
     return data;
   })().finally(() => {
     if (INFLIGHT_FETCHES.get(key) === prom) INFLIGHT_FETCHES.delete(key);
+    INFLIGHT_PROGRESS.delete(key);
   });
 
   INFLIGHT_FETCHES.set(key, prom);
@@ -225,12 +261,159 @@ function prefetchPeriod(mode) {
 
 let _loadingToastTimer = null;
 
+// Centered Progress Loading Modal Controller (Monthly & Custom ranges)
+const PERIOD_LOADER = {
+  active: false,
+  seq: 0,
+  startMs: 0,
+  pct: 0,
+  estMs: 8000,
+  stage: 'connect',
+  timer: null,
+  closeTimer: null,
+};
+
+function fmtBytesCompact(n) {
+  if (!n || n <= 0) return '';
+  if (n >= 1048576) return `${(n / 1048576).toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+function estimateRangeLoadMs(mode, start, end) {
+  if (mode === 'month') return 6500;
+  if (mode === 'custom' && start && end) {
+    const s = new Date(start + 'T00:00:00');
+    const e = new Date(end + 'T00:00:00');
+    const days = Math.max(1, Math.round((e - s) / 86400000) + 1);
+    if (days > 45) return 26000;
+    if (days > 14) return 16500;
+    return 10000;
+  }
+  return 14000;
+}
+
+function renderPeriodLoaderDom(pct, stageText, subText) {
+  const pctInt = Math.min(100, Math.max(0, Math.round(pct)));
+  const elPct = document.getElementById('plPct');
+  const elFill = document.getElementById('plFill');
+  const elStage = document.getElementById('plStage');
+  const elSub = document.getElementById('plSub');
+  const elElapsed = document.getElementById('plElapsed');
+  if (elPct) elPct.textContent = `${pctInt}%`;
+  if (elFill) elFill.style.width = `${pctInt}%`;
+  if (stageText && elStage) elStage.textContent = stageText;
+  if (subText && elSub) elSub.textContent = subText;
+  if (elElapsed && PERIOD_LOADER.startMs) {
+    elElapsed.textContent = `${((Date.now() - PERIOD_LOADER.startMs) / 1000).toFixed(1)}s`;
+  }
+}
+
+function startPeriodLoader(seq, mode, start, end) {
+  if (PERIOD_LOADER.timer) { clearInterval(PERIOD_LOADER.timer); PERIOD_LOADER.timer = null; }
+  if (PERIOD_LOADER.closeTimer) { clearTimeout(PERIOD_LOADER.closeTimer); PERIOD_LOADER.closeTimer = null; }
+
+  const bd = document.getElementById('periodLoaderBackdrop');
+  const card = document.getElementById('periodLoaderCard');
+  const titleEl = document.getElementById('plTitle');
+  if (!bd || !card) return;
+
+  PERIOD_LOADER.active = true;
+  PERIOD_LOADER.seq = seq;
+  PERIOD_LOADER.startMs = Date.now();
+  PERIOD_LOADER.pct = 4;
+  PERIOD_LOADER.estMs = estimateRangeLoadMs(mode, start, end);
+  PERIOD_LOADER.stage = 'connect';
+
+  const label = mode === 'custom' && start && end
+    ? `Loading Custom (${start} → ${end})`
+    : 'Loading Monthly Data…';
+  if (titleEl) titleEl.textContent = label;
+  card.classList.remove('is-done');
+  bd.classList.remove('is-closing');
+  bd.style.display = 'flex';
+  renderPeriodLoaderDom(4, 'Connecting to Cloud Sheet…', 'Reading monthly data & computing SLA');
+
+  PERIOD_LOADER.timer = setInterval(() => {
+    if (!PERIOD_LOADER.active || PERIOD_LOADER.seq !== seq) return;
+    const elapsed = Date.now() - PERIOD_LOADER.startMs;
+    if (PERIOD_LOADER.stage === 'connect' || PERIOD_LOADER.stage === 'waiting') {
+      // Smooth asymptotic curve: 4% -> 14% fast connect, then smoothly toward 84% while Sheet crunches rows
+      let target;
+      let stg = 'Connecting to Cloud Sheet…';
+      if (elapsed < 700) {
+        target = 4 + (elapsed / 700) * 10;
+      } else {
+        const tNorm = (elapsed - 700) / PERIOD_LOADER.estMs;
+        target = 14 + 70 * (1 - Math.exp(-1.55 * tNorm));
+        stg = elapsed < 3500
+          ? 'Opening Sheet & scanning tasks…'
+          : (elapsed < 10000 ? 'Calculating SLA & matching subtasks…' : 'Processing large archive range…');
+      }
+      PERIOD_LOADER.pct = Math.max(PERIOD_LOADER.pct, Math.min(84, target));
+      renderPeriodLoaderDom(PERIOD_LOADER.pct, stg, null);
+    } else {
+      // Still tick elapsed timer smoothly during download/parse
+      renderPeriodLoaderDom(PERIOD_LOADER.pct, null, null);
+    }
+  }, 100);
+}
+
+function updatePeriodLoaderDownload(seq, stage, received, total) {
+  if (!PERIOD_LOADER.active || PERIOD_LOADER.seq !== seq) return;
+  PERIOD_LOADER.stage = stage;
+  if (stage === 'download') {
+    let pct;
+    if (total > 0) {
+      pct = 72 + Math.min(22, (received / total) * 22);
+    } else {
+      // Unknown Content-Length (chunked GAS transfer): advance smoothly based on received bytes up to 94%
+      pct = Math.max(PERIOD_LOADER.pct, 72 + 22 * (1 - Math.exp(-received / 900000)));
+    }
+    PERIOD_LOADER.pct = Math.max(PERIOD_LOADER.pct, Math.min(94, pct));
+    const sizeStr = received > 0 ? ` (${fmtBytesCompact(received)})` : '';
+    renderPeriodLoaderDom(PERIOD_LOADER.pct, `Downloading payload${sizeStr}…`, 'Streaming cases from Google Apps Script');
+  } else if (stage === 'parsing') {
+    PERIOD_LOADER.pct = Math.max(PERIOD_LOADER.pct, 96);
+    renderPeriodLoaderDom(96, 'Rendering board & cases…', 'Applying SLA rules and formatting view');
+  }
+}
+
+function finishPeriodLoader(seq, ok, caseCount = 0) {
+  if (!PERIOD_LOADER.active || PERIOD_LOADER.seq !== seq) return;
+  if (PERIOD_LOADER.timer) { clearInterval(PERIOD_LOADER.timer); PERIOD_LOADER.timer = null; }
+  PERIOD_LOADER.active = false;
+
+  const bd = document.getElementById('periodLoaderBackdrop');
+  const card = document.getElementById('periodLoaderCard');
+  if (!bd || !card) return;
+
+  if (ok) {
+    card.classList.add('is-done');
+    renderPeriodLoaderDom(100, `✓ Loaded ${caseCount} cases`, 'Ready!');
+    PERIOD_LOADER.closeTimer = setTimeout(() => {
+      bd.classList.add('is-closing');
+      PERIOD_LOADER.closeTimer = setTimeout(() => {
+        bd.style.display = 'none';
+        bd.classList.remove('is-closing');
+        card.classList.remove('is-done');
+      }, 200);
+    }, 240);
+  } else {
+    bd.style.display = 'none';
+    bd.classList.remove('is-closing');
+    card.classList.remove('is-done');
+  }
+}
+
 async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
   const mode = STATE.mode;
   const start = STATE.customStart;
   const end = STATE.customEnd;
   const key = periodCacheKey(mode, start, end);
   const seq = ++_fetchSeq;
+
+  // Cancel any prior loader modal if user switched period
+  if (PERIOD_LOADER.active) finishPeriodLoader(PERIOD_LOADER.seq, false);
 
   // 1. Stale-While-Revalidate: show cached view IMMEDIATELY (0ms!) with zero Loading popup
   const cached = forceNetwork ? null : readCachedPeriod(key);
@@ -249,14 +432,20 @@ async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
 
   STATE.loading = true;
   if (_loadingToastTimer) clearTimeout(_loadingToastTimer);
-  if (showLoadingNotice) {
-    // Only show syncing toast if uncached fetch takes >220ms
+  const useCenterModal = showLoadingNotice && (mode === 'month' || mode === 'custom');
+  if (useCenterModal) {
+    startPeriodLoader(seq, mode, start, end);
+  } else if (showLoadingNotice) {
+    // Only show bottom syncing toast for Daily/Week if uncached fetch takes >220ms
     _loadingToastTimer = setTimeout(() => {
       if (STATE.loading && seq === _fetchSeq) showNotice(`↻ Loading ${mode.toUpperCase()} data...`, 'info');
     }, 220);
   }
   try {
-    const data = await fetchPeriodData(mode, start, end, forceNetwork);
+    const progressCb = useCenterModal
+      ? (stg, rec, tot) => updatePeriodLoaderDownload(seq, stg, rec, tot)
+      : null;
+    const data = await fetchPeriodData(mode, start, end, forceNetwork, progressCb);
     if (seq !== _fetchSeq) return; // Ignore stale response if user already switched tabs
     STATE.payload = data;
     STATE.fetchedAtMs = Date.now();
@@ -264,11 +453,13 @@ async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
     if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
     hideNotice();
     renderAll();
+    if (useCenterModal) finishPeriodLoader(seq, true, (data.cases || []).length);
     if (STATE.pendingScrollKey) applyPendingDeepLinkScroll();
   } catch (err) {
     if (seq !== _fetchSeq) return;
     _consecutivePollErrs = Math.min(4, _consecutivePollErrs + 1);
     if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
+    if (useCenterModal) finishPeriodLoader(seq, false);
     if (showLoadingNotice || !STATE.payload || _consecutivePollErrs >= 2) {
       showNotice(`Sync connection issue: ${err.message}`, 'err');
     }
