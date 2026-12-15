@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="only light">
   <link rel="icon" href="data:,">
   <title>Operations Andon Board — Bright Caro Paper-Matte</title>
-  <link rel="stylesheet" href="styles.css?v=20261215-cloud26">
+  <link rel="stylesheet" href="styles.css?v=20261215-cloud27">
 </head>
 <body>
   <!-- Sticky Top Command Bar (Flat Paper-Matte) -->
@@ -139,6 +139,27 @@
   <div class="img-preview-backdrop" id="imgPreviewBackdrop" style="display:none;" onclick="closeImgPreview()"></div>
   <div class="img-preview-pop" id="imgPreviewPop" style="display:none;"></div>
 
+  <!-- CENTERED PROGRESS LOADING MODAL (Monthly / Custom views) -->
+  <div class="period-loader-backdrop" id="periodLoaderBackdrop" style="display:none;" role="status" aria-live="polite">
+    <div class="period-loader-card" id="periodLoaderCard">
+      <div class="pl-head">
+        <span class="pl-spinner" aria-hidden="true"></span>
+        <div class="pl-titles">
+          <div class="pl-title" id="plTitle">Loading Data…</div>
+          <div class="pl-sub" id="plSub">Connecting to Google Sheet…</div>
+        </div>
+        <div class="pl-pct" id="plPct">0%</div>
+      </div>
+      <div class="pl-track">
+        <div class="pl-fill" id="plFill" style="width:0%"></div>
+      </div>
+      <div class="pl-foot">
+        <span id="plStage">Preparing request</span>
+        <span id="plElapsed" class="pl-elapsed">0.0s</span>
+      </div>
+    </div>
+  </div>
+
   <!-- UNIFIED BOTTOM STATUS BAR (Auto-Refresh Countdown / Loading Notices + Sheet Quota) -->
   <footer class="status-footer" id="pageQuotaFooter">
     <div class="status-footer-inner">
@@ -152,7 +173,7 @@
     </div>
   </footer>
 
-  <script src="config.js?v=20261215-cloud26"></script>
-  <script src="app.js?v=20261215-cloud26"></script>
+  <script src="config.js?v=20261215-cloud27"></script>
+  <script src="app.js?v=20261215-cloud27"></script>
 </body>
 </html>
