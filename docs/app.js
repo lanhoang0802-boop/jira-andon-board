@@ -1157,6 +1157,42 @@ function renderOverviewCards() {
 
   grid.innerHTML = cardsHtml + standbyHtml;
   bindOverviewCardPeekHandlers();
+  requestAnimationFrame(fitOverviewAvgTexts);
+}
+
+/**
+ * Dynamically scales each card's black `.mc-avg-val` text to the largest clean size
+ * (up to 19px, down to 9.5px) that fits its exact card width without ANY cropping/ellipsis.
+ */
+function fitOverviewAvgTexts() {
+  const rows = document.querySelectorAll('#kpiGrid .kc-avg-row');
+  rows.forEach(row => {
+    const valEl = row.querySelector('.mc-avg-val');
+    if (!valEl) return;
+    const rowW = row.clientWidth;
+    if (!rowW || rowW < 20) return; // Hidden on collapsed mobile portrait
+    const subEl = row.querySelector('.mc-avg-sub');
+    const subW = subEl ? subEl.offsetWidth : 0;
+    const availW = Math.max(24, rowW - subW - (subW > 0 ? 7 : 0));
+
+    const maxPx = row.closest('.is-peek-full') ? 20 : 19;
+    const minPx = 9.5;
+    valEl.style.fontSize = `${maxPx}px`;
+    valEl.style.letterSpacing = '-0.6px';
+
+    let curW = valEl.scrollWidth;
+    if (curW > availW) {
+      let sz = Math.max(minPx, Math.floor((maxPx * (availW / curW)) * 10) / 10);
+      valEl.style.fontSize = `${sz}px`;
+      if (sz <= 13) valEl.style.letterSpacing = '-0.4px';
+      let guard = 0;
+      while (valEl.scrollWidth > availW && sz > minPx && guard < 12) {
+        sz = Math.max(minPx, Math.round((sz - 0.5) * 10) / 10);
+        valEl.style.fontSize = `${sz}px`;
+        guard++;
+      }
+    }
+  });
 }
 
 function closeCardPeek() {
@@ -1208,6 +1244,7 @@ function bindOverviewCardPeekHandlers() {
         cardEl._peekTimer = null;
         cardEl.classList.remove('is-filling');
         cardEl.classList.add('is-peek-full');
+        requestAnimationFrame(fitOverviewAvgTexts);
         if (lockOnComplete) {
           STATE.peekCardId = cardId;
           cardEl.classList.add('is-peek-locked');
@@ -2236,10 +2273,13 @@ window.addEventListener('scroll', updateTopbarDetailsSwap, { passive: true });
 window.addEventListener('resize', () => {
   updateTopbarHeightVar();
   updateTopbarDetailsSwap();
+  fitOverviewAvgTexts();
 });
 if (typeof ResizeObserver !== 'undefined') {
   const tbEl = document.querySelector('.topbar');
   if (tbEl) new ResizeObserver(updateTopbarHeightVar).observe(tbEl);
+  const kpiEl = document.getElementById('kpiGrid');
+  if (kpiEl) new ResizeObserver(() => requestAnimationFrame(fitOverviewAvgTexts)).observe(kpiEl);
 }
 
 updateTopbarHeightVar();
