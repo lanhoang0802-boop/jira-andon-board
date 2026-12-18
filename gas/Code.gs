@@ -123,9 +123,23 @@ function doGet(e) {
   var action = (params.action || 'andon').toLowerCase();
   try {
     if (action === 'health' || action === 'status') {
+      try {
+        var lmH = safeJson_(CacheService.getScriptCache().get('andon_live_meta'), null);
+        if (lmH && lmH.last_sync_utc && lmH.quota) {
+          return jsonOut_({
+            ok: true,
+            from_ram_cache: true,
+            status: lmH.last_sync_status || 'Ready',
+            last_sync_utc: lmH.last_sync_utc || null,
+            error: lmH.last_error || null,
+            quota: lmH.quota
+          });
+        }
+      } catch (eH) {}
       var meta = readMetaMap_();
       return jsonOut_({
         ok: true,
+        from_ram_cache: false,
         status: meta.last_sync_status || 'Ready',
         last_sync_utc: meta.last_sync_utc || null,
         error: meta.last_error || null,
@@ -188,10 +202,12 @@ function doGet(e) {
 
     // Default: action === 'andon' (Served from chunked RAM CacheService in ~0.1s for 100+ concurrent viewers!)
     var mode = (params.mode || 'daily').toLowerCase();
-    var autoFetch = params.auto !== '0';
+    // Web viewers read directly from Cloud Sheet / RAM cache; only Fetch & Merge or ?auto=1 queries Jira
+    var autoFetch = params.auto === '1';
     var payload = getCachedAndonPayload_(mode, params.start, params.end, autoFetch);
-    bumpRamStat_('web_hits', 1);
-    bumpRamStat_(payload.from_ram_cache ? 'ram_cache_hits' : 'sheet_reads', 1);
+    var statPatch = { web_hits: 1 };
+    statPatch[payload.from_ram_cache ? 'ram_cache_hits' : 'sheet_reads'] = 1;
+    bumpRamStatsBatch_(statPatch);
     return jsonOut_(payload);
   } catch (err) {
     var errMsg = String(err && err.message ? err.message : err);
@@ -298,7 +314,18 @@ function runScheduledDeltaCore_(slotTag) {
       if (rcRes && rcRes.rechecked > 0) {
         appendEventLog_('NO_REPLY_RECHECK_90M', rcRes.elapsed_sec, RUN_URLFETCH_COUNT, 'Rechecked ' + rcRes.rechecked + ' keys: ' + rcRes.keys.join(','), '');
       }
-      return syncRecentDelta_(DELTA_LOOKBACK_MIN);
+      var deltaRes = syncRecentDelta_(DELTA_LOOKBACK_MIN);
+
+      // Hourly bulk flush of Andon_Recent -> Andon_Issues (avoids touching 7,700-row archive on every 5m tick!)
+      var lastFlushMs = parseInt(props.getProperty('LAST_ISSUES_FLUSH_MS') || '0', 10) || 0;
+      if ((Date.now() - lastFlushMs) >= 3600000) {
+        var flRes = flushRecentToIssuesBulk_();
+        props.setProperty('LAST_ISSUES_FLUSH_MS', String(Date.now()));
+        if (flRes && flRes.updated > 0) {
+          appendEventLog_('HOURLY_FLUSH', flRes.elapsed_sec, 0, 'Flushed ' + flRes.updated + ' recent rows to Andon_Issues', '');
+        }
+      }
+      return deltaRes;
     });
     if (res && res.locked) {
       bumpRamStat_('lock_busy', 1);
@@ -311,9 +338,9 @@ function runScheduledDeltaCore_(slotTag) {
     putLiveMetaRam_({ last_error: runErr });
     appendEventLog_('ERROR', Math.round((Date.now() - tRunStart) / 100) / 10, RUN_URLFETCH_COUNT, 'trigger:' + slotTag, runErr);
   }
-  // Record conservative execution duration (+0.4s GAS container overhead) + flush RAM stats to Andon_Quota_Log
+  // Record execution duration + flush RAM stats; only log SLOW_TRIGGER > 45s so real ERROR rows aren't crowded out
   var elapsedSec = Math.round(((Date.now() - tRunStart) / 1000 + 0.4) * 10) / 10;
-  if (elapsedSec > 10 && !runErr) {
+  if (elapsedSec > 45 && !runErr) {
     appendEventLog_('SLOW_TRIGGER', elapsedSec, RUN_URLFETCH_COUNT, 'slot=' + slotTag + ' main=' + ((res && res.fetched_main) || 0) + ' sub=' + ((res && res.fetched_sub) || 0), '');
   }
   recordTriggerQuotaUsage_(
@@ -510,13 +537,26 @@ function ensureSheets_() {
   return _EXEC_SHEETS_CACHE;
 }
 
-function bumpRamStat_(field, delta) {
+function bumpRamStatsBatch_(deltas) {
   try {
+    var fields = Object.keys(deltas || {});
+    if (!fields.length) return;
     var c = CacheService.getScriptCache();
-    var k = 'stat_' + field;
-    var cur = parseInt(c.get(k) || '0', 10) || 0;
-    c.put(k, String(cur + (delta || 1)), 21600);
+    var keys = fields.map(function(f) { return 'stat_' + f; });
+    var vals = c.getAll(keys);
+    var nextMap = {};
+    for (var i = 0; i < fields.length; i++) {
+      var cur = parseInt(vals[keys[i]] || '0', 10) || 0;
+      nextMap[keys[i]] = String(cur + (deltas[fields[i]] || 0));
+    }
+    c.putAll(nextMap, 21600);
   } catch (e) {}
+}
+
+function bumpRamStat_(field, delta) {
+  var obj = {};
+  obj[field] = delta || 1;
+  bumpRamStatsBatch_(obj);
 }
 
 function drainRamStats_() {
@@ -741,7 +781,9 @@ function hydrateCachedPayloadTimes_(payload) {
 function getCachedAndonPayload_(mode, startArg, endArg, autoFetch) {
   var period = resolvePeriodDates_(mode, startArg, endArg);
   var ver = getCacheVersion_();
-  var cacheKey = 'ap_' + ver + '_' + mode + '_' + period.start + '_' + period.end;
+  var suffix = '_' + mode + '_' + period.start + '_' + period.end;
+  var cacheKey = 'ap_' + ver + suffix;
+  var staleKey = 'ap_stale' + suffix;
 
   // 1. Fast path: straight from Google RAM in ~0.08s (ZERO Google Sheet reads!)
   var hit = cacheGetChunkedJson_(cacheKey);
@@ -749,20 +791,34 @@ function getCachedAndonPayload_(mode, startArg, endArg, autoFetch) {
     return hydrateCachedPayloadTimes_(hit);
   }
 
-  // 2. Thundering-herd protection: if 50 viewers miss cache on the same second, ONLY 1 reads the Sheet!
+  // 2. Thundering-herd protection: if 80-100 viewers miss cache together, ONLY 1 reads the Sheet!
   var lock = LockService.getScriptLock();
-  var gotLock = lock.tryLock(5000);
+  var gotLock = lock.tryLock(8000);
   try {
     if (gotLock) {
       var hit2 = cacheGetChunkedJson_(cacheKey);
       if (hit2) return hydrateCachedPayloadTimes_(hit2);
+
+      var fresh = buildAndonPayload_(mode, startArg, endArg, autoFetch);
+      fresh.from_ram_cache = false;
+      var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+      var ttl = (period.end < todayVn) ? 1800 : (mode === 'daily' ? 360 : 300);
+      cachePutChunkedJson_(cacheKey, fresh, ttl);
+      cachePutChunkedJson_(staleKey, fresh, 3600);
+      return fresh;
     }
-    var fresh = buildAndonPayload_(mode, startArg, endArg, autoFetch);
-    fresh.from_ram_cache = false;
-    var todayVn = fmtDateTz_(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
-    var ttl = (period.end < todayVn) ? 1800 : (mode === 'daily' ? 150 : 180);
-    cachePutChunkedJson_(cacheKey, fresh, ttl);
-    return fresh;
+
+    // Lock timed out while another worker is rebuilding -> return stale RAM snapshot if available instead of stampeding Sheet!
+    var staleHit = cacheGetChunkedJson_(staleKey);
+    if (staleHit) {
+      var hydrated = hydrateCachedPayloadTimes_(staleHit);
+      hydrated.stale_fallback = true;
+      return hydrated;
+    }
+
+    var fallbackFresh = buildAndonPayload_(mode, startArg, endArg, autoFetch);
+    fallbackFresh.from_ram_cache = false;
+    return fallbackFresh;
   } finally {
     if (gotLock) lock.releaseLock();
   }
@@ -1011,6 +1067,65 @@ function upsertIssuesToSheet_(records) {
   if (recentRecs.length) {
     upsertToSingleSheet_(sheets.shRecent, recentRecs);
   }
+}
+
+function upsertRecentOnlyToSheet_(records) {
+  if (!records || !records.length) return;
+  var sheets = ensureSheets_();
+  upsertToSingleSheet_(sheets.shRecent, records);
+}
+
+function flushRecentToIssuesBulk_() {
+  var t0 = Date.now();
+  var sheets = ensureSheets_();
+  var shR = sheets.shRecent;
+  var shI = sheets.shIssues;
+  var rLast = shR.getLastRow();
+  if (rLast < 2) return { updated: 0, elapsed_sec: 0 };
+
+  var nCols = ISSUE_HEADERS.length;
+  var rCols = Math.max(1, Math.min(shR.getLastColumn(), nCols));
+  var recentRows = shR.getRange(2, 1, rLast - 1, rCols).getValues();
+  var idxI = readKeyIndex_(shI);
+
+  var toSync = [];
+  for (var i = 0; i < recentRows.length; i++) {
+    var rr = recentRows[i];
+    var k = String(rr[0] || '').trim();
+    if (!k) continue;
+    var upR = String(rr[11] || '');
+    if (!idxI[k] || idxI[k].updated_utc !== upR) {
+      toSync.push(padRowToWidth_(rr, nCols));
+    }
+  }
+  if (!toSync.length) {
+    return { updated: 0, elapsed_sec: Math.round((Date.now() - t0) / 100) / 10 };
+  }
+
+  // Bulk in-memory matrix update -> 1 single setValues call on Andon_Issues
+  var iLast = shI.getLastRow();
+  var iCols = Math.max(1, Math.min(shI.getLastColumn(), nCols));
+  var matrix = [];
+  var rowMap = {};
+  if (iLast >= 2) {
+    var rawI = shI.getRange(2, 1, iLast - 1, iCols).getValues();
+    for (var j = 0; j < rawI.length; j++) {
+      var pad = padRowToWidth_(rawI[j], nCols);
+      var ik = String(pad[0] || '').trim();
+      if (ik) rowMap[ik] = matrix.length;
+      matrix.push(pad);
+    }
+  }
+  for (var m = 0; m < toSync.length; m++) {
+    var rk = String(toSync[m][0] || '').trim();
+    if (rowMap[rk] !== undefined) matrix[rowMap[rk]] = toSync[m];
+    else matrix.push(toSync[m]);
+  }
+  if (matrix.length) {
+    shI.getRange(1, 1, 1, nCols).setValues([ISSUE_HEADERS]);
+    shI.getRange(2, 1, matrix.length, nCols).setValues(matrix);
+  }
+  return { updated: toSync.length, elapsed_sec: Math.round((Date.now() - t0) / 100) / 10 };
 }
 
 function pruneRecentSheetInPlace_() {
@@ -2063,13 +2178,29 @@ function syncRecentDelta_(lookbackMin) {
     toUpsert.push(normalizeJiraIssue_(fetchedSub[s], 'SUBTASK'));
   }
 
-  upsertIssuesToSheet_(toUpsert);
+  // Fast 5-min sync updates ONLY tiny ~900-row Andon_Recent (hourly bulk flush keeps Andon_Issues synced!)
+  upsertRecentOnlyToSheet_(toUpsert);
   var elapsed = Math.round((Date.now() - t0) / 100) / 10;
   var msg = 'Live delta OK (' + fetchedMain.length + ' main, ' + fetchedSub.length + ' sub in ' + elapsed + 's)';
   var nowIso2 = new Date().toISOString();
   writeMetaBatch_({ last_sync_utc: nowIso2, last_sync_status: msg, last_error: '' });
   putLiveMetaRam_({ last_sync_utc: nowIso2, last_sync_status: msg });
-  if (fetchedMain.length > 0 || fetchedSub.length > 0) bumpCacheVersion_();
+
+  // Atomic RAM Cache Pre-Warm: build Daily under newVer BEFORE swapping andon_data_ver (zero cache-miss stampede!)
+  if (fetchedMain.length > 0 || fetchedSub.length > 0) {
+    try {
+      var newVer = String(Date.now());
+      var todayP = resolvePeriodDates_('daily', null, null);
+      var warmDaily = buildAndonPayload_('daily', null, null, false);
+      warmDaily.from_ram_cache = false;
+      var suffixD = '_daily_' + todayP.start + '_' + todayP.end;
+      cachePutChunkedJson_('ap_' + newVer + suffixD, warmDaily, 360);
+      cachePutChunkedJson_('ap_stale' + suffixD, warmDaily, 3600);
+      CacheService.getScriptCache().put('andon_data_ver', newVer, 21600);
+    } catch (eWarm) {
+      bumpCacheVersion_();
+    }
+  }
   return { ok: true, fetched_main: fetchedMain.length, fetched_sub: fetchedSub.length, elapsed_sec: elapsed };
 }
 
@@ -2415,6 +2546,8 @@ function readIssuesForRange_(startVn, endVn, mode) {
       mergeIssueMap_(merged, readIssuesMapFromSheet_(archSh));
     } else if (!loadedLiveIssues) {
       mergeIssueMap_(merged, readAllIssuesMap_());
+      // Overlay latest 5-minute updates from Andon_Recent so Week/Month stay 100% live between hourly flushes!
+      mergeIssueMap_(merged, readRecentIssuesMap_());
       loadedLiveIssues = true;
     }
   }
@@ -2435,6 +2568,10 @@ function recordCoveredRange_(startVn, endVn) {
 }
 
 function isRangeCovered_(startVn, endVn) {
+  // Recent 4-day window is continuously covered by 5-minute syncRecentDelta_ (never auto-trigger Jira Fetch & Merge!)
+  var recentCutoffVn = fmtDateTz_(new Date(Date.now() - 3 * 86400000), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  if (startVn >= recentCutoffVn) return true;
+
   var meta = readMetaMap_();
   var list = [];
   try { list = JSON.parse(meta.covered_ranges || '[]'); } catch (e) {}
@@ -2456,7 +2593,8 @@ function isRangeCovered_(startVn, endVn) {
     var mStart = (ym + '-01') > startVn ? (ym + '-01') : startVn;
     var mEndFull = ym + '-' + (lastD < 10 ? '0' : '') + lastD;
     var mEnd = mEndFull < endVn ? mEndFull : endVn;
-    if (mEnd > todayVn) mEnd = todayVn;
+    if (mEnd > recentCutoffVn) mEnd = recentCutoffVn;
+    if (mStart > mEnd) continue;
     var coveredM = false;
     for (var j = 0; j < list.length; j++) {
       if (list[j][0] <= mStart && list[j][1] >= mEnd) { coveredM = true; break; }
