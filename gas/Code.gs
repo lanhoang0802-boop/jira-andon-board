@@ -30,6 +30,7 @@ var SHEET_META = 'Andon_Meta';
 var SHEET_QUOTA_LOG = 'Andon_Quota_Log'; // Daily quota & traffic telemetry (1 row/day)
 var SHEET_EVENT_LOG = 'Andon_Event_Log'; // Detailed event log: Fetch&Merge, slow runs, lock collisions, errors
 var SHEET_FIELD_CATALOG = 'Andon_Field_Catalog'; // Auto-synced Jira field ID -> friendly name dictionary
+var SHEET_NO_ACTION = 'Andon_No_Action'; // Persistent archive/exclusion overrides from right-click "No Action"
 var RECENT_WINDOW_DAYS = 4;              // 3+ full days buffer across VN/Oslo timezones
 var DELTA_LOOKBACK_MIN = 7;              // 7-minute Jira lookback on 5-minute sync (2m drift buffer)
 var QUOTA_DAILY_LIMIT_SEC = 5400;        // 90 minutes/day Google Apps Script consumer trigger cap
@@ -42,6 +43,11 @@ var QUOTA_LOG_HEADERS = [
 ];
 var EVENT_LOG_HEADERS = [
   'time_vn', 'event_type', 'duration_sec', 'urlfetch_calls', 'details', 'error'
+];
+var NO_ACTION_HEADERS = [
+  'override_id', 'case_id', 'task_id', 'subtask_id', 'metric',
+  'action_state', 'reason_note', 'client_tag', 'case_date_vn',
+  'prev_bucket', 'prev_fmt', 'snippet', 'marked_at_utc', 'marked_at_vn'
 ];
 var FIELD_CATALOG_HEADERS = [
   'field_id', 'field_name', 'custom', 'schema_type', 'schema_items', 'updated_vn'
@@ -198,6 +204,10 @@ function doGet(e) {
 
     if (action === 'dossier') {
       return jsonOut_(fetchTaskDossier_(params.key || '', params.date || ''));
+    }
+
+    if (action === 'noaction') {
+      return jsonOut_(handleNoActionUpdate_(params));
     }
 
     // Default: action === 'andon' (Served from chunked RAM CacheService in ~0.1s for 100+ concurrent viewers!)
@@ -526,15 +536,146 @@ function ensureSheets_() {
     shFieldCatalog.appendRow(FIELD_CATALOG_HEADERS);
     shFieldCatalog.setFrozenRows(1);
   }
+  var shNoAction = ss.getSheetByName(SHEET_NO_ACTION);
+  if (!shNoAction) {
+    shNoAction = ss.insertSheet(SHEET_NO_ACTION);
+    shNoAction.appendRow(NO_ACTION_HEADERS);
+    shNoAction.setFrozenRows(1);
+  } else if (shNoAction.getLastRow() === 0) {
+    shNoAction.appendRow(NO_ACTION_HEADERS);
+    shNoAction.setFrozenRows(1);
+  } else if (shNoAction.getLastColumn() < NO_ACTION_HEADERS.length) {
+    shNoAction.getRange(1, 1, 1, NO_ACTION_HEADERS.length).setValues([NO_ACTION_HEADERS]);
+  }
   _EXEC_SHEETS_CACHE = {
     shIssues: shIssues,
     shRecent: shRecent,
     shMeta: shMeta,
     shQuota: shQuota,
     shEvents: shEvents,
-    shFieldCatalog: shFieldCatalog
+    shFieldCatalog: shFieldCatalog,
+    shNoAction: shNoAction
   };
   return _EXEC_SHEETS_CACHE;
+}
+
+function readNoActionMap_() {
+  var out = {};
+  try {
+    var sh = ensureSheets_().shNoAction;
+    if (!sh) return out;
+    var lastRow = sh.getLastRow();
+    if (lastRow < 2) return out;
+    var vals = sh.getRange(2, 1, lastRow - 1, NO_ACTION_HEADERS.length).getValues();
+    for (var i = 0; i < vals.length; i++) {
+      var r = vals[i];
+      var oid = String(r[0] || '').trim();
+      var state = String(r[5] || '').trim().toLowerCase();
+      if (!oid || state !== 'no_action') continue;
+      out[oid] = {
+        override_id: oid,
+        case_id: String(r[1] || '').trim(),
+        task_id: String(r[2] || '').trim(),
+        subtask_id: String(r[3] || '').trim(),
+        metric: String(r[4] || '').trim(),
+        action_state: state,
+        reason_note: String(r[6] || ''),
+        client_tag: String(r[7] || ''),
+        case_date_vn: String(r[8] || ''),
+        prev_bucket: String(r[9] || ''),
+        prev_fmt: String(r[10] || ''),
+        snippet: String(r[11] || ''),
+        marked_at_utc: String(r[12] || ''),
+        marked_at_vn: String(r[13] || '')
+      };
+    }
+  } catch (e) {}
+  return out;
+}
+
+function handleNoActionUpdate_(params) {
+  var metric = String(params.metric || '').trim().toLowerCase();
+  var caseId = String(params.case_id || '').trim();
+  var op = String(params.op || 'set').trim().toLowerCase(); // 'set' | 'restore' | 'note'
+  if (!metric || !caseId) {
+    return { ok: false, error: 'Missing metric or case_id' };
+  }
+  var allowedMetrics = { client_reply: true, qs_assessment: true, fixing_speed: true };
+  if (!allowedMetrics[metric] && !/^[a-z0-9_]{2,40}$/.test(metric)) {
+    return { ok: false, error: 'Invalid metric: ' + metric };
+  }
+  var overrideId = metric + '::' + caseId;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(8000)) {
+    return { ok: false, locked: true, error: 'Database is busy — please retry in a moment.' };
+  }
+  try {
+    var sh = ensureSheets_().shNoAction;
+    var now = new Date();
+    var nowUtc = now.toISOString();
+    var nowVn = fmtDateTz_(now, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss');
+    var lastRow = sh.getLastRow();
+    var foundRowIdx = -1;
+    var existing = null;
+    if (lastRow >= 2) {
+      var rows = sh.getRange(2, 1, lastRow - 1, NO_ACTION_HEADERS.length).getValues();
+      for (var i = 0; i < rows.length; i++) {
+        if (String(rows[i][0] || '').trim() === overrideId) {
+          foundRowIdx = i + 2;
+          existing = rows[i];
+          break;
+        }
+      }
+    }
+
+    var newState = (op === 'restore') ? 'restored' : 'no_action';
+    var reasonNote = params.reason !== undefined
+      ? String(params.reason || '').trim().slice(0, 300)
+      : (existing ? String(existing[6] || '') : '');
+    var taskId = String(params.task_id || (existing ? existing[2] : '') || '').trim();
+    var subtaskId = String(params.subtask_id || (existing ? existing[3] : '') || '').trim();
+    var clientTag = String(params.client_tag || (existing ? existing[7] : '') || '').trim();
+    var caseDateVn = String(params.case_date_vn || (existing ? existing[8] : '') || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(caseDateVn)) caseDateVn = "'" + caseDateVn;
+    var prevBucket = String(params.prev_bucket || (existing ? existing[9] : '') || '').trim();
+    var prevFmt = String(params.prev_fmt || (existing ? existing[10] : '') || '').trim();
+    var snippet = String(params.snippet || (existing ? existing[11] : '') || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+
+    var rowArr = [
+      overrideId, caseId, taskId, subtaskId, metric,
+      newState, reasonNote, clientTag, caseDateVn,
+      prevBucket, prevFmt, snippet, nowUtc, nowVn
+    ];
+    if (foundRowIdx > 0) {
+      sh.getRange(foundRowIdx, 1, 1, NO_ACTION_HEADERS.length).setValues([rowArr]);
+    } else {
+      sh.getRange(sh.getLastRow() + 1, 1, 1, NO_ACTION_HEADERS.length).setValues([rowArr]);
+    }
+
+    bumpCacheVersion_();
+    appendEventLog_(
+      op === 'restore' ? 'NO_ACTION_RESTORE' : 'NO_ACTION_SET',
+      0,
+      0,
+      overrideId + (reasonNote ? (' | ' + reasonNote) : ''),
+      ''
+    );
+
+    return {
+      ok: true,
+      override: {
+        override_id: overrideId,
+        case_id: caseId,
+        metric: metric,
+        action_state: newState,
+        reason_note: reasonNote,
+        marked_at_utc: nowUtc,
+        marked_at_vn: nowVn
+      }
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function bumpRamStatsBatch_(deltas) {
@@ -1552,6 +1693,65 @@ function isAssessmentTableComment_(body) {
   return !!(body && (body.indexOf('Assessment Steps') >= 0 || body.indexOf('Assessment information') >= 0));
 }
 
+function isMultiDeadlineNote_(bodyS) {
+  if (!bodyS) return false;
+  var s = stripMediaAndLinks_(bodyS);
+  var sl = s.toLowerCase();
+  if (!/^\s*(?:\d+\s*)?deadlines?\b/.test(sl)) return false;
+  // Split/phase deadline booking notes written internally by Inbound Coordinator (CET / Skt / Floor plan / Photo / VS / XO / VR / Draft / Final)
+  var hasPhaseOrCet = /\b(?:cet|skt|sketch(?:es)?|floor\s*plan|fp|photo(?:s)?|vs|xo|vr|draft|final|basic|hdr)\b/.test(sl);
+  var hasClock = /\b\d{1,2}\s*[:h]\s*\d{2}\b/.test(sl);
+  if (!hasPhaseOrCet || !hasClock) return false;
+  // Verify no genuine free-form client instructions were appended after the deadline lines
+  var rem = sl
+    .replace(/\b(?:\d+\s*)?deadlines?\b/g, ' ')
+    .replace(/\b(?:cet|skt|sketch(?:es)?|floor\s*plans?|fp|photos?|vs|xo|vr|draft|final|basic|hdr|twilight|day|night|on|at)\b/g, ' ')
+    .replace(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/g, ' ')
+    .replace(/\b\d{1,2}(?:st|nd|rd|th)?\s*[:h]\s*\d{2}\b/g, ' ')
+    .replace(/\b\d{1,2}(?:st|nd|rd|th)?\b/g, ' ')
+    .replace(/[\s•\-–—:|,./()]+/g, '');
+  return rem.length <= 6;
+}
+
+function isRoutineDeliveryNotice_(bodyS) {
+  if (!bodyS) return false;
+  var bl = String(bodyS || '').toLowerCase();
+  var looksDelivery = /\b(?:the\s+sketches?\s+(?:has|have)\s+been\s+finished|your\s+(?:(?:photo|sketch)\s+extra\s+|extra\s+)?order\s+(?:has|have)\s+been\s+(?:finished|completed)|completed\s+product)\b/i.test(bl);
+  if (!looksDelivery) return false;
+  // Keep replies that contain a fix confirmation, apology, sample, deviation/amendment, or custom explanation as C_CLIENT_ACK
+  if (/\b(?:has\s+been\s+fixed|have\s+been\s+fixed|sample|apolog(?:ize|y)|sorry|amendment|deviation|correction|regarding|with\s+our\s+current|we\s+noticed|we\s+were\s+finding|we\s+would\s+like\s+to\s+(?:inform|add)|unable\s+to|could\s+not|impossible|still\s+unsolved|clarify|did\s+not\s+process\s+the\s+duplicate)\b/i.test(bl)) {
+    return false;
+  }
+  var clean = String(bodyS || '')
+    .replace(/\[Attached Image:[^\]]*\]/gi, '')
+    .replace(/\[([^\]]*)\]\([^\)]*\)/g, '')
+    .replace(/https?:\/\/\S+/gi, '');
+  var lines = clean.split(/[\r\n]+/);
+  var left = [];
+  for (var i = 0; i < lines.length; i++) {
+    var ln = lines[i].trim();
+    if (!ln) continue;
+    var ll = ln.toLowerCase();
+    if (/^dear\s+(?:sir|madam|client)\b/.test(ll) ||
+        /^(?:best|warm|kind)\s+regards\b/.test(ll) ||
+        /[-–]\s*on\s+behalf\s+of\s+imagedesk\.?$/.test(ll) ||
+        /\bthe\s+sketches?\s+(?:has|have)\s+been\s+finished\b/.test(ll) ||
+        /\byour\s+(?:(?:photo|sketch)\s+extra\s+|extra\s+)?order\s+(?:has|have)\s+been\s+(?:finished|completed)\b/.test(ll) ||
+        /\bplease\s+click\s+here\s+for\s+(?:the\s+)?completed\s+product\b/.test(ll) ||
+        /\bplease\s+click\s+here\s+to\s+access\b/.test(ll) ||
+        /\b(?:the\s+)?deadline\s+for\s+(?:the\s+)?photos?\s+will\s+be\b/.test(ll) ||
+        /\bklar\s+for\s+overf[øo]ring\b/.test(ll) ||
+        /\bthank\s+you\s+for\s+using\s+our\s+service\b/.test(ll) ||
+        /\bkindly\s+(?:review|cross-?check)\b/.test(ll) ||
+        /\b(?:please\s+let\s+us\s+know|don['’]?t\s+hesitate\s+to\s+contact\s+us|if\s+you\s+(?:have\s+any\s+comments|need\s+(?:any\s+)?further))\b/.test(ll) ||
+        /\bwish(?:ing)?\s+you\b.*\b(?:christmas|new\s+year|holiday|wonderful)\b/.test(ll)) {
+      continue;
+    }
+    left.push(ln);
+  }
+  return left.join('').replace(/[\s.,!?:;\-–—]+/g, '').length < 8;
+}
+
 function classifyCommentOrigin_(authorName, body, jsdPublic) {
   var nameL = String(authorName || '').trim().toLowerCase();
   var bodyS = String(body || '').trim();
@@ -1575,6 +1775,8 @@ function classifyCommentOrigin_(authorName, body, jsdPublic) {
     /^\s*\d+\s*in\s*(?:\+\s*\d+\s*examples?)?\s*$/.test(bodyL) ||
     (bodyS.length <= 20 && /^(?:in\s*)?\d+(?:\s*in)?(?:\s*\+\s*\d+.*)?$/.test(bodyL)) ||
     (bodyS.length <= 32 && /^(?:in\s*)?\d+\s*(?:in|ph|sk|hdr|basic|vs|fp|vid|img|pic)s?\b(?:\s*[+,\/]\s*\d+\s*[a-z]+)*\s*$/.test(bodyL)) ||
+    /^(?:(?:day|night|evening|morning|interior|exterior)\s*[:\-]?\s*\d+\s*(?:in|out)\b[\s\r\n+,\/•\-]*)+$/i.test(bodyL) ||
+    /^\s*\d{1,4}\s*\/\s*\d{1,4}\s*$/.test(bodyL) ||
     bodyL.indexOf('extra order') === 0 ||
     /^folder\s+contains\s*[:\-]?\s*\d+/.test(bodyL) ||
     ((bodyL.match(/:\s*\d+\s*=\s*\d+/g) || []).length >= 2);
@@ -1583,6 +1785,9 @@ function classifyCommentOrigin_(authorName, body, jsdPublic) {
     return { cat: 'C_SUB_COUNT', lbl: 'C- Sub Count' };
   }
   if (isC && (bodyL.indexOf('leveransemelding') === 0 || bodyL.indexOf('her følger en automatisk melding') === 0)) {
+    return { cat: 'C_DELIVERY', lbl: 'C- Delivery Notice' };
+  }
+  if (isC && isRoutineDeliveryNotice_(bodyS)) {
     return { cat: 'C_DELIVERY', lbl: 'C- Delivery Notice' };
   }
 
@@ -1599,6 +1804,21 @@ function classifyCommentOrigin_(authorName, body, jsdPublic) {
   if (isC) {
     if (containsOperatorName_(bodyS)) {
       return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Internal Note (Operator Ref)' };
+    }
+    if (isMultiDeadlineNote_(bodyS)) {
+      return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Deadline Split Note' };
+    }
+    if (/^\s*(?:coo\s*note|note(?:\s+for\s+coo)?)\s*[:\-“"]/.test(bodyL)) {
+      return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Coordinator Note' };
+    }
+    if (/\b(?:same\s*(?:as|with)\s*description)\b/.test(bodyL) || /(?:->|→)\s*no\s*(?:need\s*(?:to\s*)?)?inform\b/.test(bodyL)) {
+      return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Internal Note (No Inform)' };
+    }
+    if (bodyL.indexOf('imagedesk.slack.com') >= 0 && plainNoMedia.length < 40) {
+      return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Internal Slack Link' };
+    }
+    if (/^\s*client\s+confirmed\s+in\s+this\s+task\b/.test(bodyL) && bodyL.indexOf('kolbiss.jira.com/browse/') >= 0) {
+      return { cat: 'C_INTERNAL_NOTE', lbl: 'C- Internal Jira Cross-Ref' };
     }
     var internalPats = [
       'no need assessment', 'description is clear', 'deviation type & total',
@@ -2618,6 +2838,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
 
   // Monthly archive router: Daily -> Andon_Recent; Archived months -> Issues_YYYY_MM; Current -> Andon_Issues
   var allMap = readIssuesForRange_(period.start, period.end, mode);
+  var noActionMap = readNoActionMap_();
   var mainRows = [];
   var subMap = {};
   var keys = Object.keys(allMap);
@@ -2770,24 +2991,27 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         }
       }
 
-      // METRIC 1: Client Reply (<30m; 21-30m Yellow; >30m Red; Closed w/o Reply OR >=20m w/o subtask -> no_reply_closed + 90m 1x re-check)
+      var caseIdStr = m.key + '#' + threadIdx;
+
+      // METRIC 1: Client Reply (<30m; 21-30m Yellow; >30m Red; Closed w/o Reply OR >=20m w/o subtask OR Manual -> no_action)
       var replyDone = !!(tReply && tClient);
       var isMainClosed = /^(Resolved|Closed|Done|Cancelled)$/.test(m.status || '');
       var replySec = null, replyBucket = 'none';
       var noReplyReason = '', noReplyRechecked = false;
+      var replyNoActionNote = '', replyNoActionAtVn = '', replyPrevBucket = '', replyPrevFmt = '';
       var elapsedSinceCl = tClient ? Math.max(0, (refNow.getTime() - tClient.getTime()) / 1000) : 0;
       if (replyDone) {
         replySec = Math.max(0, (tReply.getTime() - tClient.getTime()) / 1000);
         replyBucket = replySec > SLA_CLIENT_REPLY_SEC ? 'over' : 'within';
       } else if (isMainClosed) {
         replySec = null;
-        replyBucket = 'no_reply_closed';
+        replyBucket = 'no_action';
         noReplyReason = 'closed_no_reply';
         noReplyRechecked = true;
       } else if (elapsedSinceCl >= CLIENT_NO_SUBTASK_CUTOFF_SEC && !hasSubCreatedForComment) {
-        // No subtask created within 20m of client comment -> exclude from active/SLA pools, move to No Reply + schedule 1x 90m re-check
+        // No subtask created within 20m of client comment -> exclude from active/SLA pools, move to No Action + schedule 1x 90m re-check
         replySec = null;
-        replyBucket = 'no_reply_closed';
+        replyBucket = 'no_action';
         noReplyReason = 'no_subtask_20m';
         noReplyRechecked = elapsedSinceCl >= NO_REPLY_RECHECK_SEC;
         if (elapsedSinceCl < 86400) {
@@ -2800,10 +3024,22 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         else replyBucket = 'ongoing';
       }
 
+      var ovReply = noActionMap['client_reply::' + caseIdStr];
+      if (ovReply) {
+        if (replyBucket !== 'no_action') {
+          replyPrevBucket = replyBucket;
+          replyPrevFmt = ovReply.prev_fmt || (replySec !== null ? fmtDuration_(replySec) : '');
+          replyBucket = 'no_action';
+          noReplyReason = 'manual';
+        }
+        replyNoActionNote = ovReply.reason_note || '';
+        replyNoActionAtVn = ovReply.marked_at_vn || '';
+      }
+
       var subKey = matchedSub ? matchedSub.key : '';
       var subStatus = matchedSub ? matchedSub.status : '';
 
-      // METRIC 2: QS Assessment Table (<10m; 7-10m Yellow; >10m Red; COO replied w/o QS table -> no_need_assessment)
+      // METRIC 2: QS Assessment Table (<10m; 7-10m Yellow; >10m Red; COO replied w/o QS table OR Manual -> no_action)
       var qsDone = !!(tQs && tClient);
       var qsWallSec = qsDone
         ? Math.max(0, (tQs.getTime() - tClient.getTime()) / 1000)
@@ -2816,16 +3052,18 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       var needsQs = qsDone || isOpenCorrSub || (!replyDone && /^(Rejected|In Progress|Pending Scheduling|Scheduled for Processing)$/.test(m.status || ''));
 
       var qsSec = null, qsBucket = 'none';
+      var qsNoActionReason = '', qsNoActionNote = '', qsNoActionAtVn = '', qsPrevBucket = '', qsPrevFmt = '';
       if (qsTableLogSec !== null) {
         qsSec = qsTableLogSec;
         qsBucket = qsSec > SLA_QS_TABLE_SEC ? 'over' : 'within';
       } else if (qsDone) {
         qsSec = null; qsBucket = 'none';
-      } else if (replyDone) {
-        // Client commented & COO already replied directly without QS Assessment -> No Need Assessment sub-tab (excluded from QS SLA)
+      } else if (replyDone && replyBucket !== 'no_action') {
+        // Client commented & COO already replied directly without QS Assessment -> No Action (excluded from QS SLA)
         qsSec = null;
-        qsBucket = 'no_need_assessment';
-      } else if (replyBucket === 'no_reply_closed') {
+        qsBucket = 'no_action';
+        qsNoActionReason = 'coo_replied_direct';
+      } else if (replyBucket === 'no_action') {
         qsSec = null;
         qsBucket = 'none';
       } else if (needsQs) {
@@ -2835,8 +3073,21 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         else qsBucket = 'ongoing';
       }
 
-      // METRIC 3: Fixing Speed (<7m/o; 5-7m/o Yellow; >7m/o Red)
+      var ovQs = noActionMap['qs_assessment::' + caseIdStr];
+      if (ovQs) {
+        if (qsBucket !== 'no_action') {
+          qsPrevBucket = qsBucket;
+          qsPrevFmt = ovQs.prev_fmt || (qsSec !== null ? fmtDuration_(qsSec) : '');
+          qsBucket = 'no_action';
+          qsNoActionReason = 'manual';
+        }
+        qsNoActionNote = ovQs.reason_note || '';
+        qsNoActionAtVn = ovQs.marked_at_vn || '';
+      }
+
+      // METRIC 3: Fixing Speed (<7m/o; 5-7m/o Yellow; >7m/o Red; Manual -> no_action)
       var fixDone = false, fixSec = null, fixSpeedSec = null, fixBucket = 'none';
+      var fixNoActionReason = '', fixNoActionNote = '', fixNoActionAtVn = '', fixPrevBucket = '', fixPrevFmt = '';
       var totalOutput = null, outputSource = '';
       var subResOslo = '', subResVn = '';
       var inputPath = '', outputPath = '';
@@ -2873,11 +3124,23 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         }
       }
 
+      var ovFixMain = noActionMap['fixing_speed::' + caseIdStr];
+      if (ovFixMain && fixBucket !== 'none') {
+        if (fixBucket !== 'no_action') {
+          fixPrevBucket = fixBucket;
+          fixPrevFmt = ovFixMain.prev_fmt || (fixSpeedSec !== null ? (fmtDuration_(fixSpeedSec) + ' / out') : '');
+          fixBucket = 'no_action';
+          fixNoActionReason = 'manual';
+        }
+        fixNoActionNote = ovFixMain.reason_note || '';
+        fixNoActionAtVn = ovFixMain.marked_at_vn || '';
+      }
+
       var clientTag = m.client_tag || (matchedSub && matchedSub.client_tag) || '—';
       var snippet = clientCmts.map(function(x) { return x.body || ''; }).join(' ').replace(/\s+/g, ' ').trim().slice(0, 160);
 
       var caseObj = {
-        case_id: m.key + '#' + threadIdx,
+        case_id: caseIdStr,
         task_id: m.key,
         thread_idx: threadIdx,
         subtask_id: subKey || '—',
@@ -2904,10 +3167,15 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         c_reply_author: replyCmt ? (replyCmt.author || '') : '',
         c_reply_body: replyCmt ? (replyCmt.body || '') : '',
         reply_sec: replySec !== null ? Math.round(replySec * 10) / 10 : null,
-        reply_fmt: replySec !== null ? fmtDuration_(replySec) : 'No reply',
+        reply_fmt: replyBucket === 'no_action' ? 'No Action' : (replySec !== null ? fmtDuration_(replySec) : 'No reply'),
         reply_bucket: replyBucket,
         no_reply_reason: noReplyReason,
         no_reply_rechecked: noReplyRechecked,
+        reply_no_action_reason: noReplyReason,
+        reply_no_action_note: replyNoActionNote,
+        reply_no_action_at_vn: replyNoActionAtVn,
+        reply_prev_bucket: replyPrevBucket,
+        reply_prev_fmt: replyPrevFmt,
         qs_done: qsDone,
         qs_source: qsSource,
         qs_utc: qsCmt ? (qsCmt.created_utc || '') : '',
@@ -2915,18 +3183,28 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         qs_vn: qsCmt ? (qsCmt.created_vn || '') : '',
         qs_author: qsCmt ? (qsCmt.author || '') : 'Pending QS',
         qs_sec: qsSec !== null ? Math.round(qsSec * 10) / 10 : null,
-        qs_fmt: qsSec !== null ? fmtDuration_(qsSec) : '—',
+        qs_fmt: qsBucket === 'no_action' ? 'No Action' : (qsSec !== null ? fmtDuration_(qsSec) : '—'),
         qs_wall_sec: Math.round(qsWallSec * 10) / 10,
         qs_wall_fmt: fmtDuration_(qsWallSec),
         qs_bucket: qsBucket,
+        qs_no_action_reason: qsNoActionReason,
+        qs_no_action_note: qsNoActionNote,
+        qs_no_action_at_vn: qsNoActionAtVn,
+        qs_prev_bucket: qsPrevBucket,
+        qs_prev_fmt: qsPrevFmt,
         qs_table: qsParsed,
         qs_raw_body: qsCmt ? (qsCmt.body || '') : '',
         fix_done: fixDone,
         fix_sec: fixSec !== null ? Math.round(fixSec * 10) / 10 : null,
         fix_fmt: fixSec !== null ? fmtDuration_(fixSec) : '—',
         fix_speed_sec: fixSpeedSec,
-        fix_speed_fmt: fixSpeedSec !== null ? (fmtDuration_(fixSpeedSec) + ' / out') : '—',
+        fix_speed_fmt: fixBucket === 'no_action' ? 'No Action' : (fixSpeedSec !== null ? (fmtDuration_(fixSpeedSec) + ' / out') : '—'),
         fix_bucket: fixBucket,
+        fix_no_action_reason: fixNoActionReason,
+        fix_no_action_note: fixNoActionNote,
+        fix_no_action_at_vn: fixNoActionAtVn,
+        fix_prev_bucket: fixPrevBucket,
+        fix_prev_fmt: fixPrevFmt,
         total_output: totalOutput,
         output_source: outputSource,
         subtask_resolved_oslo: subResOslo,
@@ -2994,8 +3272,19 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     if (fB !== 'none') {
       var parentId = sObj3.linked_keys.filter(function(lk) { return lk.indexOf('IN-') !== 0; })[0] || sk;
       var dr3 = tRes ? fmtDualTimes_(tRes) : { oslo: '', vn: '' };
+      var subCid = sk + '#sub';
+      var fNoActReason = '', fNoActNote = '', fNoActAtVn = '', fPrevB = '', fPrevFmt = '';
+      var ovFixSub = noActionMap['fixing_speed::' + subCid];
+      if (ovFixSub) {
+        fPrevB = fB;
+        fPrevFmt = ovFixSub.prev_fmt || (fSpd !== null ? (fmtDuration_(fSpd) + ' / out') : '');
+        fB = 'no_action';
+        fNoActReason = 'manual';
+        fNoActNote = ovFixSub.reason_note || '';
+        fNoActAtVn = ovFixSub.marked_at_vn || '';
+      }
       fixingRecords.push({
-        case_id: sk + '#sub',
+        case_id: subCid,
         task_id: parentId,
         thread_idx: 1,
         subtask_id: sk,
@@ -3024,8 +3313,13 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
         fix_done: fDone, fix_sec: fSec !== null ? Math.round(fSec * 10) / 10 : null,
         fix_fmt: fSec !== null ? fmtDuration_(fSec) : '—',
         fix_speed_sec: fSpd,
-        fix_speed_fmt: fSpd !== null ? (fmtDuration_(fSpd) + ' / out') : '—',
+        fix_speed_fmt: fB === 'no_action' ? 'No Action' : (fSpd !== null ? (fmtDuration_(fSpd) + ' / out') : '—'),
         fix_bucket: fB,
+        fix_no_action_reason: fNoActReason,
+        fix_no_action_note: fNoActNote,
+        fix_no_action_at_vn: fNoActAtVn,
+        fix_prev_bucket: fPrevB,
+        fix_prev_fmt: fPrevFmt,
         total_output: totOut,
         output_source: outSrc,
         subtask_resolved_oslo: dr3.oslo,
@@ -3062,8 +3356,8 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   var rWarn = countB(cases, 'reply_bucket', 'warning');
   var rWithin = countB(cases, 'reply_bucket', 'within');
   var rOngoing = countB(cases, 'reply_bucket', 'ongoing');
-  var rNoReply = countB(cases, 'reply_bucket', 'no_reply_closed');
-  var rDoneVals = cases.filter(function(c) { return c.c_reply_done && c.reply_sec !== null; }).map(function(c) { return c.reply_sec; });
+  var rNoAction = countB(cases, 'reply_bucket', 'no_action');
+  var rDoneVals = cases.filter(function(c) { return c.c_reply_done && (c.reply_bucket === 'over' || c.reply_bucket === 'within') && c.reply_sec !== null; }).map(function(c) { return c.reply_sec; });
   var rAvg = avgVals(rDoneVals);
   var rOpenBreach = cases.filter(function(c) { return c.reply_bucket === 'over' && !c.c_reply_done; }).length;
   var rPL = calcPctLight(rWithin, rOver, rOpenBreach);
@@ -3072,7 +3366,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   var qWarn = countB(cases, 'qs_bucket', 'warning');
   var qWithin = countB(cases, 'qs_bucket', 'within');
   var qOngoing = countB(cases, 'qs_bucket', 'ongoing');
-  var qNoNeed = countB(cases, 'qs_bucket', 'no_need_assessment');
+  var qNoAction = countB(cases, 'qs_bucket', 'no_action');
   var qDoneVals = cases.filter(function(c) { return c.qs_done && (c.qs_bucket === 'over' || c.qs_bucket === 'within') && c.qs_sec !== null; }).map(function(c) { return c.qs_sec; });
   var qAvg = avgVals(qDoneVals);
   var qOpenBreach = cases.filter(function(c) { return c.qs_bucket === 'over' && !c.qs_done; }).length;
@@ -3082,7 +3376,8 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   var fWarn = countB(fixingRecords, 'fix_bucket', 'warning');
   var fWithin = countB(fixingRecords, 'fix_bucket', 'within');
   var fOngoing = countB(fixingRecords, 'fix_bucket', 'ongoing');
-  var fDoneVals = fixingRecords.filter(function(c) { return c.fix_done && c.fix_speed_sec !== null; }).map(function(c) { return c.fix_speed_sec; });
+  var fNoAction = countB(fixingRecords, 'fix_bucket', 'no_action');
+  var fDoneVals = fixingRecords.filter(function(c) { return c.fix_done && (c.fix_bucket === 'over' || c.fix_bucket === 'within') && c.fix_speed_sec !== null; }).map(function(c) { return c.fix_speed_sec; });
   var fAvg = avgVals(fDoneVals);
   var fOpenBreach = fixingRecords.filter(function(c) { return c.fix_bucket === 'over' && !c.fix_done; }).length;
   var fPL = calcPctLight(fWithin, fOver, fOpenBreach);
@@ -3096,7 +3391,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       compliance_pct: rPL.pct, light: rPL.light,
       over_label: '> 30m', warning_label: 'At Risk (21–30m)', within_label: '≤ 30m', ongoing_label: 'On-going',
       over_count: rOver, warning_count: rWarn, within_count: rWithin, ongoing_count: rOngoing,
-      no_reply_count: rNoReply, ongoing_breach: rOpenBreach,
+      no_action_count: rNoAction, ongoing_breach: rOpenBreach,
       total_count: rOver + rWarn + rWithin + rOngoing,
       subtitle: 'Avg of ' + rDoneVals.length + ' replied comments'
     },
@@ -3108,7 +3403,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       compliance_pct: qPL.pct, light: qPL.light,
       over_label: '> 10m', warning_label: 'At Risk (7–10m)', within_label: '≤ 10m', ongoing_label: 'On-going',
       over_count: qOver, warning_count: qWarn, within_count: qWithin, ongoing_count: qOngoing,
-      no_need_assessment_count: qNoNeed, ongoing_breach: qOpenBreach,
+      no_action_count: qNoAction, ongoing_breach: qOpenBreach,
       total_count: qOver + qWarn + qWithin + qOngoing,
       subtitle: 'Avg of ' + qDoneVals.length + ' logged assessment tables'
     },
@@ -3120,7 +3415,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       compliance_pct: fPL.pct, light: fPL.light,
       over_label: '> 7m/o', warning_label: 'At Risk (5–7m/o)', within_label: '≤ 7m/o', ongoing_label: 'On-going',
       over_count: fOver, warning_count: fWarn, within_count: fWithin, ongoing_count: fOngoing,
-      ongoing_breach: fOpenBreach,
+      no_action_count: fNoAction, ongoing_breach: fOpenBreach,
       total_count: fOver + fWarn + fWithin + fOngoing,
       subtitle: 'Avg per output (' + fDoneVals.length + ' closed subtasks)'
     }

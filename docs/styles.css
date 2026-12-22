@@ -2772,3 +2772,167 @@ body::after {
   font-weight: 700;
   color: #44403c;
 }
+
+/* =========================================================================
+   RIGHT-CLICK CONTEXT MENU & UNIVERSAL "NO ACTION" BANNER (v31)
+   ========================================================================= */
+.case-ctx-menu {
+  position: fixed;
+  z-index: 4000;
+  min-width: 248px;
+  max-width: min(320px, calc(100vw - 16px));
+  background: #fbf8f1;
+  border: 1.5px solid #c9c1b2;
+  border-radius: 11px;
+  padding: 6px;
+  box-shadow: 0 12px 28px rgba(28, 25, 21, 0.22), 0 2px 6px rgba(28, 25, 21, 0.10);
+  font-family: var(--font);
+  color: #1c1915;
+}
+.ctx-head {
+  padding: 5px 8px 6px;
+  border-bottom: 1px dashed #dcd4c6;
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ctx-head-id {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #1c1915;
+}
+.ctx-head-metric {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #78716c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #1c1915;
+  font-family: var(--font);
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.ctx-item:hover {
+  background: #ede6d8;
+}
+.ctx-item.ctx-danger {
+  color: #57534e;
+}
+.ctx-item.ctx-danger:hover {
+  background: #e6dfd1;
+  color: #1c1915;
+}
+.ctx-item.ctx-restore {
+  color: #1d6f42;
+}
+.ctx-item.ctx-restore:hover {
+  background: #dcfce7;
+}
+.ctx-sep {
+  height: 1px;
+  background: #e5decb;
+  margin: 4px 6px;
+}
+.ctx-note-box {
+  padding: 6px 6px 4px;
+}
+.ctx-note-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1.5px solid #c9c1b2;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #1c1915;
+  font-family: var(--font);
+  font-size: 12px;
+  outline: none;
+}
+.ctx-note-input:focus {
+  border-color: #78716c;
+}
+.ctx-note-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.ctx-chip {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #d5cebf;
+  background: #f2ede2;
+  color: #44403c;
+  cursor: pointer;
+}
+.ctx-chip:hover {
+  background: #e5decb;
+}
+.ctx-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 7px;
+}
+.ctx-btn-sm {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid #c9c1b2;
+  background: #f2ede2;
+  color: #1c1915;
+  cursor: pointer;
+}
+.ctx-btn-sm.primary {
+  background: #44403c;
+  border-color: #44403c;
+  color: #ffffff;
+}
+.noact-note-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  margin-top: 6px;
+  border-radius: 6px;
+  background: #ece7dc;
+  border: 1px solid #d5cebf;
+  font-size: 11.5px;
+  color: #44403c;
+}
+.noact-restore-btn {
+  margin-top: 8px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid #b5afa2;
+  background: #ffffff;
+  color: #1c1915;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.noact-restore-btn:hover {
+  background: #dcfce7;
+  border-color: #2f9e54;
+  color: #14532d;
+}

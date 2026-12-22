@@ -58,11 +58,18 @@ function getTickDeltaSec() {
   return Math.max(0, (Date.now() - STATE.fetchedAtMs) / 1000);
 }
 
+function normNoActionBucket(b) {
+  return (b === 'no_reply_closed' || b === 'no_need_assessment') ? 'no_action' : b;
+}
+
 function liveCaseSeconds(c) {
   const dt = getTickDeltaSec();
-  const isReplyLive = !c.c_reply_done && c.reply_bucket !== 'none' && c.reply_bucket !== 'no_reply_closed';
-  const isQsLive = !c.qs_done && c.qs_bucket !== 'none' && c.qs_bucket !== 'no_need_assessment';
-  const isFixLive = !c.fix_done && c.fix_bucket !== 'none';
+  const rb = normNoActionBucket(c.reply_bucket);
+  const qb = normNoActionBucket(c.qs_bucket);
+  const fb = normNoActionBucket(c.fix_bucket);
+  const isReplyLive = !c.c_reply_done && rb !== 'none' && rb !== 'no_action';
+  const isQsLive = !c.qs_done && qb !== 'none' && qb !== 'no_action';
+  const isFixLive = !c.fix_done && fb !== 'none' && fb !== 'no_action';
   const replySec = isReplyLive && c.reply_sec != null ? c.reply_sec + dt : c.reply_sec;
   const qsSec = isQsLive && c.qs_sec != null ? c.qs_sec + dt : c.qs_sec;
   const fixSec = isFixLive && c.fix_sec != null ? c.fix_sec + dt : c.fix_sec;
@@ -573,27 +580,27 @@ function cleanTextForCsv(raw) {
 }
 
 function fmtBucketForCsv(bucket, kind) {
+  const nb = normNoActionBucket(bucket);
+  if (nb === 'no_action') return 'No Action';
   if (kind === 'reply') {
-    if (bucket === 'over') return 'OVER (>30m)';
-    if (bucket === 'warning') return 'AT RISK (21-30m)';
-    if (bucket === 'within') return 'OK (<=30m)';
-    if (bucket === 'ongoing') return 'WIP (<21m)';
-    if (bucket === 'no_reply_closed') return 'Closed · No Reply';
+    if (nb === 'over') return 'OVER (>30m)';
+    if (nb === 'warning') return 'AT RISK (21-30m)';
+    if (nb === 'within') return 'OK (<=30m)';
+    if (nb === 'ongoing') return 'WIP (<21m)';
     return 'N/A';
   }
   if (kind === 'qs') {
-    if (bucket === 'over') return 'OVER (>10m)';
-    if (bucket === 'warning') return 'AT RISK (7-10m)';
-    if (bucket === 'within') return 'OK (<=10m)';
-    if (bucket === 'ongoing') return 'Waiting (<7m)';
-    if (bucket === 'no_need_assessment') return 'No Need Assessment';
+    if (nb === 'over') return 'OVER (>10m)';
+    if (nb === 'warning') return 'AT RISK (7-10m)';
+    if (nb === 'within') return 'OK (<=10m)';
+    if (nb === 'ongoing') return 'Waiting (<7m)';
     return 'N/A';
   }
   if (kind === 'fix') {
-    if (bucket === 'over') return 'OVER (>7m/o)';
-    if (bucket === 'warning') return 'AT RISK (5-7m/o)';
-    if (bucket === 'within') return 'OK (<=7m/o)';
-    if (bucket === 'ongoing') return 'Editing (<5m/o)';
+    if (nb === 'over') return 'OVER (>7m/o)';
+    if (nb === 'warning') return 'AT RISK (5-7m/o)';
+    if (nb === 'within') return 'OK (<=7m/o)';
+    if (nb === 'ongoing') return 'Editing (<5m/o)';
     return 'N/A';
   }
   return bucket || '';
@@ -632,7 +639,8 @@ function exportCsv() {
     // 4. KPI 3 — Fixing Speed (<7m/output)
     'Fix SLA Status', 'Photo Output', 'Output Source', 'Edit Time',
     'Fix Speed / Out', 'Fix Speed Min/Out (Num)', 'Subtask Close Time (VN)',
-    // 5. Direct Reference Links
+    // 5. Direct Reference Links & Archive Audit
+    'No Action Archive Info',
     'Main Task Jira URL', 'Sub-task Jira URL', 'Andon Direct Link'
   ];
 
@@ -645,46 +653,60 @@ function exportCsv() {
   cases.forEach((c, idx) => {
     const lv = liveCaseSeconds(c);
     const qt = c.qs_table || {};
+    const rb = normNoActionBucket(c.reply_bucket);
+    const qb = normNoActionBucket(c.qs_bucket);
+    const fb = normNoActionBucket(c.fix_bucket);
     const fullClientText = (c.client_comments || []).length
       ? c.client_comments.map((cc, ci) =>
           (c.client_comments.length > 1 ? `[#${ci + 1} ${cc.created_vn} · ${cc.author}]\n` : '') + cleanTextForCsv(cc.body)
         ).join('\n---\n')
       : cleanTextForCsv(c.client_comment_snippet || '');
 
-    const replyTimeFmt = c.reply_bucket === 'none'
+    const replyTimeFmt = rb === 'none'
       ? ''
-      : (c.reply_bucket === 'no_reply_closed'
-          ? (c.no_reply_reason === 'no_subtask_20m' ? 'No Reply (No Subtask >20m)' : 'Closed · No Reply')
+      : (rb === 'no_action'
+          ? (c.reply_no_action_reason === 'manual' ? 'No Action (Manual)' : (c.no_reply_reason === 'no_subtask_20m' ? 'No Action (No Subtask >20m)' : 'No Action (Closed w/o Reply)'))
           : (lv.replySec != null ? fmtSec(lv.replySec) + (!c.c_reply_done ? ' (live)' : '') : ''));
-    const hasQs = c.qs_done || (c.qs_bucket !== 'none' && c.qs_bucket !== 'no_need_assessment');
-    const qsTimeFmt = (c.qs_bucket === 'none' || c.qs_bucket === 'no_need_assessment')
-      ? (c.qs_bucket === 'no_need_assessment' ? 'No Need Assessment' : '')
+    const hasQs = c.qs_done || (qb !== 'none' && qb !== 'no_action');
+    const qsTimeFmt = (qb === 'none' || qb === 'no_action')
+      ? (qb === 'no_action' ? 'No Action' : '')
       : (lv.qsSec != null ? fmtSec(lv.qsSec) + (!c.qs_done ? ' (live)' : '') : '');
     const qsWallVal = hasQs ? (c.qs_wall_fmt || '') : '';
     const qsAuthorVal = c.qs_done
       ? (c.qs_author || '')
-      : (c.qs_bucket === 'no_need_assessment' ? 'No Need Assessment' : (c.qs_bucket !== 'none' ? 'Pending QS' : ''));
-    const fixTimeFmt = c.fix_bucket === 'none'
+      : (qb === 'no_action' ? 'No Action' : (qb !== 'none' ? 'Pending QS' : ''));
+    const fixTimeFmt = fb === 'none'
       ? ''
-      : (lv.fixSec != null ? fmtSec(lv.fixSec) + (!c.fix_done ? ' (live)' : '') : '');
-    const fixSpeedFmt = c.fix_bucket === 'none'
+      : (fb === 'no_action' ? 'No Action' : (lv.fixSec != null ? fmtSec(lv.fixSec) + (!c.fix_done ? ' (live)' : '') : ''));
+    const fixSpeedFmt = fb === 'none'
       ? ''
-      : (lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' + (!c.fix_done ? ' (live)' : '') : '');
+      : (fb === 'no_action' ? 'No Action' : (lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' + (!c.fix_done ? ' (live)' : '') : ''));
 
     const outSrcLabel = c.output_source === 'jira_fields' ? 'Jira Photo Fields'
                       : (c.output_source === 'qs_est' ? 'QS Table Estimate' : '');
     const linkMetric = isFilteredDetails
       ? STATE.activeMetric
-      : (c.reply_bucket !== 'none' ? 'client_reply' : (c.fix_bucket !== 'none' ? 'fixing_speed' : 'qs_assessment'));
+      : (rb !== 'none' ? 'client_reply' : (fb !== 'none' ? 'fixing_speed' : 'qs_assessment'));
     const linkBucket = isFilteredDetails
       ? STATE.activeBucket
-      : (linkMetric === 'client_reply' && c.reply_bucket === 'no_reply_closed' ? 'no_reply_closed' : 'all');
+      : (getMetricBucketForCase(c, linkMetric) === 'no_action' ? 'no_action' : 'all');
     const deepHash = buildDeepLinkHash({
       view: 'details',
       metric: linkMetric,
       bucket: linkBucket,
       focusKey: c.case_id || c.task_id
     });
+
+    const noActionAudit = [];
+    if (rb === 'no_action') {
+      noActionAudit.push(`Reply: ${c.reply_no_action_reason || c.no_reply_reason || 'no_action'}${c.reply_no_action_note ? ' (' + c.reply_no_action_note + ')' : ''}`);
+    }
+    if (qb === 'no_action') {
+      noActionAudit.push(`QS: ${c.qs_no_action_reason || 'coo_replied_direct'}${c.qs_no_action_note ? ' (' + c.qs_no_action_note + ')' : ''}`);
+    }
+    if (fb === 'no_action') {
+      noActionAudit.push(`Fix: ${c.fix_no_action_reason || 'manual'}${c.fix_no_action_note ? ' (' + c.fix_no_action_note + ')' : ''}`);
+    }
 
     lines.push([
       idx + 1,
@@ -698,9 +720,9 @@ function exportCsv() {
       c.assessment_points || '',
       c.labels || '',
 
-      fmtBucketForCsv(c.reply_bucket, 'reply'),
+      fmtBucketForCsv(rb, 'reply'),
       replyTimeFmt,
-      (c.reply_bucket === 'none' || c.reply_bucket === 'no_reply_closed') ? '' : secToMinNum(lv.replySec),
+      (rb === 'none' || rb === 'no_action') ? '' : secToMinNum(lv.replySec),
       c.client_comment_vn || '',
       c.client_comment_oslo || '',
       c.client_comment_author || '',
@@ -710,9 +732,9 @@ function exportCsv() {
       c.c_reply_author || '',
       cleanTextForCsv(c.c_reply_body || ''),
 
-      fmtBucketForCsv(c.qs_bucket, 'qs'),
+      fmtBucketForCsv(qb, 'qs'),
       qsTimeFmt,
-      (c.qs_bucket === 'none' || c.qs_bucket === 'no_need_assessment') ? '' : secToMinNum(lv.qsSec),
+      (qb === 'none' || qb === 'no_action') ? '' : secToMinNum(lv.qsSec),
       qsWallVal,
       c.qs_vn || '',
       qsAuthorVal,
@@ -722,14 +744,15 @@ function exportCsv() {
       cleanTextForCsv(qt.action || ''),
       cleanTextForCsv(c.qs_raw_body || ''),
 
-      fmtBucketForCsv(c.fix_bucket, 'fix'),
+      fmtBucketForCsv(fb, 'fix'),
       c.total_output ?? '',
       outSrcLabel,
       fixTimeFmt,
       fixSpeedFmt,
-      c.fix_bucket === 'none' ? '' : secToMinNum(lv.fixSpeedSec),
+      (fb === 'none' || fb === 'no_action') ? '' : secToMinNum(lv.fixSpeedSec),
       c.subtask_resolved_vn || '',
 
+      cleanTextForCsv(noActionAudit.join(' | ')),
       c.jira_url || '',
       c.subtask_url || '',
       `${basePageUrl}${deepHash}`
@@ -902,7 +925,7 @@ function applyRouteFromHash(isInitial = false) {
   if (r.metric && ['client_reply', 'qs_assessment', 'fixing_speed'].includes(r.metric)) {
     STATE.view = 'details';
     STATE.activeMetric = r.metric;
-    STATE.activeBucket = r.bucket || 'all';
+    STATE.activeBucket = normNoActionBucket(r.bucket || 'all');
     STATE.focusCaseKey = r.focusKey || null;
     STATE.pendingScrollKey = r.focusKey || null;
     document.getElementById('viewOverview').style.display = 'none';
@@ -934,7 +957,7 @@ function applyPendingDeepLinkScroll() {
   const b = getMetricBucketForCase(match, STATE.activeMetric);
   if (b && b !== 'none' && STATE.activeBucket !== 'all' && STATE.activeBucket !== b) {
     STATE.activeBucket = b;
-  } else if (b === 'no_reply_closed' || b === 'no_need_assessment') {
+  } else if (b === 'no_action') {
     STATE.activeBucket = b;
   }
   STATE.expandedCases.add(match.case_id);
@@ -1380,19 +1403,28 @@ function bindOverviewCardPeekHandlers() {
 // Rendering: Details Interface
 // ---------------------------------------------------------------------------
 function getMetricBucketForCase(c, metricId) {
-  if (metricId === 'client_reply') return c.reply_bucket;
-  if (metricId === 'qs_assessment') return c.qs_bucket;
-  if (metricId === 'fixing_speed') return c.fix_bucket;
+  if (metricId === 'client_reply') return normNoActionBucket(c.reply_bucket);
+  if (metricId === 'qs_assessment') return normNoActionBucket(c.qs_bucket);
+  if (metricId === 'fixing_speed') return normNoActionBucket(c.fix_bucket);
   return 'none';
+}
+
+function getCardNoActionCount(card) {
+  if (!card) return 0;
+  if (card.no_action_count != null) return card.no_action_count;
+  if (card.no_reply_count != null) return card.no_reply_count;
+  if (card.no_need_assessment_count != null) return card.no_need_assessment_count;
+  return 0;
 }
 
 function renderDetails() {
   const card = (STATE.payload?.cards || []).find(x => x.id === STATE.activeMetric) || (STATE.payload?.cards || [])[0];
   if (!card) return;
+  STATE.activeBucket = normNoActionBucket(STATE.activeBucket || 'all');
 
   document.getElementById('detailsTitle').textContent = card.title;
   document.getElementById('detailsSub').textContent =
-    `Target ${card.target_label} · Average: ${card.avg_fmt} · ${STATE.payload.period?.label || ''}`;
+    `Target ${card.target_label} · Average: ${card.avg_fmt} · ${STATE.payload.period?.label || ''} · Right-click any case for No Action`;
   const ct = document.getElementById('crumbTitle');
   const ca = document.getElementById('crumbAvg');
   if (ct) ct.textContent = card.title;
@@ -1405,22 +1437,13 @@ function renderDetails() {
     { key: 'warning', label: `⚠️ Risk (${card.warning_count || 0})`, title: `${card.warning_label || 'At Risk'} — In-progress approaching SLA, act now!`, cls: 'b-warn' + ((card.warning_count || 0) > 0 ? ' has-risk' : '') },
     { key: 'within', label: `${compactLbl(card.within_label)} (${card.within_count})`, title: `${card.within_label} — Finished within SLA`, cls: 'b-within' },
     { key: 'ongoing', label: `WIP (${card.ongoing_count})`, title: `${card.ongoing_label || 'On-going'} — In-progress safely within SLA`, cls: 'b-ongoing' },
+    {
+      key: 'no_action',
+      label: `No Action (${getCardNoActionCount(card)})`,
+      title: `Archived / excluded edge cases (excluded from SLA & Avg, saved in Andon_No_Action DB for review). Right-click any case to move or restore.`,
+      cls: 'b-muted',
+    },
   ];
-  if (card.id === 'client_reply') {
-    pills.push({
-      key: 'no_reply_closed',
-      label: `No Reply (${card.no_reply_count || 0})`,
-      title: `Closed without reply OR >20m with no assessment subtask (1x re-checked at 90m, excluded from SLA)`,
-      cls: 'b-muted',
-    });
-  } else if (card.id === 'qs_assessment') {
-    pills.push({
-      key: 'no_need_assessment',
-      label: `No Need Assessment (${card.no_need_assessment_count || 0})`,
-      title: `COO replied directly to client without QS Assessment Table (excluded from QS SLA)`,
-      cls: 'b-muted',
-    });
-  }
   document.getElementById('bucketPills').innerHTML = pills.map(p => `
     <button class="b-pill ${p.cls} ${STATE.activeBucket === p.key ? 'active' : ''}"
             title="${esc(p.title)}"
@@ -1723,10 +1746,10 @@ function getFilteredCases() {
   const filtered = cases.filter(c => {
     const b = getMetricBucketForCase(c, metric);
     if (b === 'none') return false;
-    if (bucket === 'all' && (b === 'no_reply_closed' || b === 'no_need_assessment')) return false;
+    if (bucket === 'all' && b === 'no_action') return false;
     if (bucket !== 'all' && b !== bucket) return false;
     if (q) {
-      const hay = `${c.task_id} ${c.subtask_id} ${c.client_tag} ${c.client_comment_snippet} ${c.qs_author} ${c.assessment_points}`.toLowerCase();
+      const hay = `${c.task_id} ${c.subtask_id} ${c.client_tag} ${c.client_comment_snippet} ${c.qs_author} ${c.assessment_points} ${c.reply_no_action_note || ''} ${c.qs_no_action_note || ''} ${c.fix_no_action_note || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1736,27 +1759,55 @@ function getFilteredCases() {
     const ba = getMetricBucketForCase(a, metric);
     const bb = getMetricBucketForCase(b, metric);
     // Yellow (warning — take action NOW!) always sorted first, then ongoing, over, within
-    const rank = { warning: 0, ongoing: 1, over: 2, within: 3 };
+    const rank = { warning: 0, ongoing: 1, over: 2, within: 3, no_action: 4 };
     if ((rank[ba] ?? 9) !== (rank[bb] ?? 9)) return (rank[ba] ?? 9) - (rank[bb] ?? 9);
     return (b.client_comment_utc || '').localeCompare(a.client_comment_utc || '');
   });
   return filtered;
 }
 
+function buildNoActionBannerHtml(c, metricId, defaultTitle, defaultDesc) {
+  const noteField = metricId === 'client_reply' ? c.reply_no_action_note : (metricId === 'qs_assessment' ? c.qs_no_action_note : c.fix_no_action_note);
+  const atField = metricId === 'client_reply' ? c.reply_no_action_at_vn : (metricId === 'qs_assessment' ? c.qs_no_action_at_vn : c.fix_no_action_at_vn);
+  const reasonField = metricId === 'client_reply' ? (c.reply_no_action_reason || c.no_reply_reason) : (metricId === 'qs_assessment' ? c.qs_no_action_reason : c.fix_no_action_reason);
+  const prevFmt = metricId === 'client_reply' ? c.reply_prev_fmt : (metricId === 'qs_assessment' ? c.qs_prev_fmt : c.fix_prev_fmt);
+  const isManual = reasonField === 'manual';
+  const title = isManual ? '🚫 Moved to No Action (Human Edge-Case Archive)' : defaultTitle;
+  const noteHtml = noteField ? `<div><span class="noact-note-tag">📝 Note: <b>${esc(noteField)}</b></span></div>` : '';
+  const metaBits = [];
+  if (prevFmt) metaBits.push(`Before archive: <b>${esc(prevFmt)}</b>`);
+  if (atField) metaBits.push(`Marked: <b>VN ${esc(atField)}</b>`);
+  const restoreBtn = isManual
+    ? `<button class="noact-restore-btn" type="button" onclick="event.stopPropagation(); submitCaseNoAction('${esc(c.case_id)}', '${metricId}', 'restore')">↩️ Restore to Active SLA</button>`
+    : '';
+  return `
+    <div class="apc-reply-card" style="margin-top:0;background:#f5f3ec;border-color:#d5d0c5;border-left-color:#78716c;">
+      <strong style="color:#44403c;font-size:13.5px;">${title}</strong>
+      <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
+        ${defaultDesc}
+        ${metaBits.length ? `<div style="margin-top:4px;font-size:11.5px;color:var(--muted);">${metaBits.join(' · ')}</div>` : ''}
+      </div>
+      ${noteHtml}
+      ${restoreBtn}
+    </div>`;
+}
+
 function renderClientReplyCard(c, lv, isCollapsed, idx) {
-  const isNoReplyClosed = c.reply_bucket === 'no_reply_closed';
-  const isLive = !c.c_reply_done && !isNoReplyClosed && c.reply_bucket !== 'none';
-  const rLag = isNoReplyClosed ? 'lag-gray'
-             : c.reply_bucket === 'over' ? 'lag-red'
-             : c.reply_bucket === 'warning' ? 'lag-amber'
-             : c.reply_bucket === 'ongoing' ? 'lag-blue' : 'lag-green';
-  const sev = isNoReplyClosed ? 'sev-gray'
-            : c.reply_bucket === 'over' ? 'sev-red'
-            : c.reply_bucket === 'warning' ? 'sev-amber'
-            : c.reply_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
-  const badgePrefix = c.reply_bucket === 'warning' ? '⚠️ Risk'
-                    : (c.reply_bucket === 'over' ? (isLive ? '🔴 &gt;30m' : '&gt;30m')
-                    : (c.reply_bucket === 'ongoing' ? 'WIP' : '≤30m'));
+  const rb = normNoActionBucket(c.reply_bucket);
+  const isNoAction = rb === 'no_action';
+  const reason = c.reply_no_action_reason || c.no_reply_reason || '';
+  const isLive = !c.c_reply_done && !isNoAction && rb !== 'none';
+  const rLag = isNoAction ? 'lag-gray'
+             : rb === 'over' ? 'lag-red'
+             : rb === 'warning' ? 'lag-amber'
+             : rb === 'ongoing' ? 'lag-blue' : 'lag-green';
+  const sev = isNoAction ? 'sev-gray'
+            : rb === 'over' ? 'sev-red'
+            : rb === 'warning' ? 'sev-amber'
+            : rb === 'ongoing' ? 'sev-blue' : 'sev-green';
+  const badgePrefix = rb === 'warning' ? '⚠️ Risk'
+                    : (rb === 'over' ? (isLive ? '🔴 &gt;30m' : '&gt;30m')
+                    : (rb === 'ongoing' ? 'WIP' : '≤30m'));
 
   const clientHtml = (c.client_comments || []).length
     ? c.client_comments.map((cc, idx) => `
@@ -1769,25 +1820,28 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
         </div>`).join('')
     : `<div class="client-msg-card">${formatRichJiraBody(c.client_comment_snippet || '—', c.task_id)}</div>`;
 
-  const replyHtml = c.c_reply_done
-    ? `<div class="apc-reply-card" style="margin-top:0;">
-         <div class="author-banner" style="border-bottom-color:#bbf7d0;">
-           <span class="author-name" style="color:var(--green);">✉️ ${esc(c.c_reply_author)}</span>
-           <span class="author-time">Norway ${esc(c.c_reply_oslo)} · VN ${esc(c.c_reply_vn)}</span>
-         </div>
-         ${formatRichJiraBody(c.c_reply_body, c.task_id)}
-       </div>`
-    : isNoReplyClosed
-      ? `<div class="apc-reply-card" style="margin-top:0;background:#f5f3ec;border-color:#d5d0c5;border-left-color:#78716c;">
-           <strong style="color:#44403c;font-size:13.5px;">${c.no_reply_reason === 'no_subtask_20m' ? '📋 No Assessment Subtask Within 20m (Excluded from SLA)' : '📋 Closed Without COO Reply (Excluded from SLA)'}</strong>
-           <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
-             Task Status: <b>${esc(c.status)}</b> · Client Comment: <b>VN ${esc(c.client_comment_vn)}</b><br>
-             ${c.no_reply_reason === 'no_subtask_20m'
-               ? (c.no_reply_rechecked
-                   ? '✓ Re-checked after 90 minutes — no reply or assessment subtask created; stays in No Reply.'
-                   : '⏳ Scheduled for 1× automatic Jira re-check after 90 minutes to ensure nothing was missed.')
-               : 'Recorded here for volume tracking so you can review and decide later if these increase.'}
+  const autoNoActTitle = reason === 'no_subtask_20m'
+    ? '📋 No Action — No Assessment Subtask Within 20m (Excluded from SLA)'
+    : '📋 No Action — Closed Without COO Reply (Excluded from SLA)';
+  const autoNoActDesc = reason === 'manual'
+    ? `Saved in <b>Andon_No_Action</b> for future standardization (excluded from Reply SLA &amp; Avg).` +
+      (c.c_reply_done ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d5d0c5;">${formatRichJiraBody(c.c_reply_body, c.task_id)}</div>` : '')
+    : (reason === 'no_subtask_20m'
+        ? `Task Status: <b>${esc(c.status)}</b> · Client Comment: <b>VN ${esc(c.client_comment_vn)}</b><br>` +
+          (c.no_reply_rechecked
+            ? '✓ Re-checked after 90 minutes — no reply or assessment subtask created; stays in No Action.'
+            : '⏳ Scheduled for 1× automatic Jira re-check after 90 minutes to ensure nothing was missed.')
+        : `Task Status: <b>${esc(c.status)}</b> · Client Comment: <b>VN ${esc(c.client_comment_vn)}</b><br>Recorded here for future review and standardization.`);
+
+  const replyHtml = isNoAction
+    ? buildNoActionBannerHtml(c, 'client_reply', autoNoActTitle, autoNoActDesc)
+    : c.c_reply_done
+      ? `<div class="apc-reply-card" style="margin-top:0;">
+           <div class="author-banner" style="border-bottom-color:#bbf7d0;">
+             <span class="author-name" style="color:var(--green);">✉️ ${esc(c.c_reply_author)}</span>
+             <span class="author-time">Norway ${esc(c.c_reply_oslo)} · VN ${esc(c.c_reply_vn)}</span>
            </div>
+           ${formatRichJiraBody(c.c_reply_body, c.task_id)}
          </div>`
       : `<div class="apc-reply-card waiting" style="margin-top:0;">
          <strong style="color:var(--amber);font-size:13.5px;">⏳ Waiting for APC Reply to Client</strong>
@@ -1797,8 +1851,9 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
          </div>
        </div>`;
 
-  const rightPillHtml = isNoReplyClosed
-    ? `<span class="lag-pill lag-gray">${c.no_reply_reason === 'no_subtask_20m' ? 'No Subtask (&gt;20m)' : 'Closed · No Reply'}</span>`
+  const noActPillLbl = reason === 'manual' ? 'No Action · Manual' : (reason === 'no_subtask_20m' ? 'No Action (&gt;20m)' : 'No Action');
+  const rightPillHtml = isNoAction
+    ? `<span class="lag-pill lag-gray" title="${esc(c.reply_no_action_note || 'Excluded from SLA')}">${noActPillLbl}</span>`
     : `<span class="lag-pill ${rLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="reply">${fmtSec(lv.replySec)}</b>${isLive ? ' ⏱' : ''}</span>`;
 
   return `
@@ -1808,7 +1863,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
           <span class="cdc-idx-badge">#${idx}</span>
           <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task ${esc(c.task_id)} in Jira">📋 ${esc(c.task_id)} ↗</a>
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
-          <span class="cdc-inline-time" title="Client Comment (VN): ${esc(c.client_comment_vn || '—')}${c.c_reply_done ? ' → Reply (VN): ' + esc(c.c_reply_vn) : ''}">VN ${esc(shortVnStamp(c.client_comment_vn))}${c.c_reply_done ? ` → ${esc(shortVnStamp(c.c_reply_vn))}` : (isNoReplyClosed ? ` · ${esc(c.status)}` : ' → waiting')}</span>
+          <span class="cdc-inline-time" title="Client Comment (VN): ${esc(c.client_comment_vn || '—')}${c.c_reply_done ? ' → Reply (VN): ' + esc(c.c_reply_vn) : ''}">VN ${esc(shortVnStamp(c.client_comment_vn))}${c.c_reply_done ? ` → ${esc(shortVnStamp(c.c_reply_vn))}` : (isNoAction ? ` · ${esc(c.status)}` : ' → waiting')}</span>
           <span class="cdc-inline-snip" title="${esc(c.client_comment_snippet || '')}">${esc(c.client_comment_snippet || '')}</span>
         </div>
         <div class="cdc-head-right">
@@ -1836,7 +1891,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
           <div class="cdc-pane">
             <div class="cdc-pane-bar qs-bar">
               <div class="cdc-pane-title"><span>✉️ APC Reply to Client</span></div>
-              <span class="author-time">${c.c_reply_done ? 'Norway ' + esc(c.c_reply_oslo) : 'Waiting...'}</span>
+              <span class="author-time">${c.c_reply_done ? 'Norway ' + esc(c.c_reply_oslo) : (isNoAction ? 'No Action' : 'Waiting...')}</span>
             </div>
             <div class="cdc-pane-content">${replyHtml}</div>
           </div>
@@ -1847,19 +1902,21 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
 }
 
 function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
-  const isNoNeed = c.qs_bucket === 'no_need_assessment';
-  const isLive = !c.qs_done && !isNoNeed && c.qs_bucket !== 'none';
-  const qLag = isNoNeed ? 'lag-gray'
-             : c.qs_bucket === 'over' ? 'lag-red'
-             : c.qs_bucket === 'warning' ? 'lag-amber'
-             : c.qs_bucket === 'ongoing' ? 'lag-blue' : 'lag-green';
-  const sev = isNoNeed ? 'sev-gray'
-            : c.qs_bucket === 'over' ? 'sev-red'
-            : c.qs_bucket === 'warning' ? 'sev-amber'
-            : c.qs_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
-  const badgePrefix = c.qs_bucket === 'warning' ? '⚠️ Risk'
-                    : (c.qs_bucket === 'over' ? (isLive ? '🔴 &gt;10m' : '&gt;10m')
-                    : (c.qs_bucket === 'ongoing' ? 'Wait' : '≤10m'));
+  const qb = normNoActionBucket(c.qs_bucket);
+  const isNoAction = qb === 'no_action';
+  const qReason = c.qs_no_action_reason || 'coo_replied_direct';
+  const isLive = !c.qs_done && !isNoAction && qb !== 'none';
+  const qLag = isNoAction ? 'lag-gray'
+             : qb === 'over' ? 'lag-red'
+             : qb === 'warning' ? 'lag-amber'
+             : qb === 'ongoing' ? 'lag-blue' : 'lag-green';
+  const sev = isNoAction ? 'sev-gray'
+            : qb === 'over' ? 'sev-red'
+            : qb === 'warning' ? 'sev-amber'
+            : qb === 'ongoing' ? 'sev-blue' : 'sev-green';
+  const badgePrefix = qb === 'warning' ? '⚠️ Risk'
+                    : (qb === 'over' ? (isLive ? '🔴 &gt;10m' : '&gt;10m')
+                    : (qb === 'ongoing' ? 'Wait' : '≤10m'));
 
   const subLink = c.subtask_url
     ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
@@ -1878,26 +1935,26 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
     : `<div class="client-msg-card">${formatRichJiraBody(c.client_comment_snippet || '—', c.task_id)}</div>`;
 
   const qt = c.qs_table;
-  const qsBodyHtml = c.qs_raw_body
-    ? `<div class="author-banner">
-         <span class="author-name">🛡️ ${esc(c.qs_author || 'QS Operator')}</span>
-         <span class="author-time">Norway ${esc(c.qs_oslo)} · VN ${esc(c.qs_vn)}</span>
-       </div>
-       ${formatRichJiraBody(c.qs_raw_body, qsFocusKey)}`
-    : isNoNeed
-      ? `<div class="apc-reply-card" style="margin-top:0;background:#f5f3ec;border-color:#d5d0c5;border-left-color:#78716c;">
-           <strong style="color:#44403c;font-size:13.5px;">📋 No Need Assessment (COO Replied Directly)</strong>
-           <div style="font-size:12.5px;color:var(--text-2);margin-top:6px;">
-             Replied by <b>${esc(c.c_reply_author || 'COO')}</b> at <b>VN ${esc(c.c_reply_vn || '—')}</b> (${esc(c.reply_fmt || '')}) without QS Assessment Table — excluded from QS SLA.
-           </div>
-           ${c.c_reply_body ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d5d0c5;">${formatRichJiraBody(c.c_reply_body, c.task_id)}</div>` : ''}
-         </div>`
+  const autoQsDesc = qReason === 'manual'
+    ? `Saved in <b>Andon_No_Action</b> for future review &amp; standardization (excluded from QS SLA).` +
+      (c.qs_raw_body ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d5d0c5;">${formatRichJiraBody(c.qs_raw_body, qsFocusKey)}</div>` : '')
+    : `Replied by <b>${esc(c.c_reply_author || 'COO')}</b> at <b>VN ${esc(c.c_reply_vn || '—')}</b> (${esc(c.reply_fmt || '')}) without QS Assessment Table — excluded from QS SLA.` +
+      (c.c_reply_body ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d5d0c5;">${formatRichJiraBody(c.c_reply_body, c.task_id)}</div>` : '');
+
+  const qsBodyHtml = isNoAction
+    ? buildNoActionBannerHtml(c, 'qs_assessment', '📋 No Action (COO Replied Directly — No QS Needed)', autoQsDesc)
+    : c.qs_raw_body
+      ? `<div class="author-banner">
+           <span class="author-name">🛡️ ${esc(c.qs_author || 'QS Operator')}</span>
+           <span class="author-time">Norway ${esc(c.qs_oslo)} · VN ${esc(c.qs_vn)}</span>
+         </div>
+         ${formatRichJiraBody(c.qs_raw_body, qsFocusKey)}`
       : `<div class="qs-pending-banner">
            ⏳ Waiting for QS Assessment in ${esc(c.subtask_id !== '—' ? c.subtask_id : c.task_id)} — Live: <span class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</span> (SOP Target &lt; 10m)
          </div>`;
 
-  const qsRightPill = isNoNeed
-    ? `<span class="lag-pill lag-gray">No Need Assessment</span>`
+  const qsRightPill = isNoAction
+    ? `<span class="lag-pill lag-gray" title="${esc(c.qs_no_action_note || 'Excluded from QS SLA')}">${qReason === 'manual' ? 'No Action · Manual' : 'No Action'}</span>`
     : `<span class="lag-pill ${qLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="qs">${fmtSec(lv.qsSec)}</b>${isLive ? ' ⏱' : ''}</span>`;
 
   return `
@@ -1908,8 +1965,8 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
           <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
           ${subLink}
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
-          <span class="cdc-inline-time" title="Comment (VN): ${esc(c.client_comment_vn || '—')}${c.qs_done ? ' → QS (VN): ' + esc(c.qs_vn) : (isNoNeed ? ' → COO Reply (VN): ' + esc(c.c_reply_vn || '—') : '')}">VN ${esc(shortVnStamp(c.client_comment_vn))}${c.qs_done ? ` → ${esc(shortVnStamp(c.qs_vn))}` : (isNoNeed ? ` → ${esc(shortVnStamp(c.c_reply_vn))} (COO)` : ' → waiting')}</span>
-          <span class="cdc-inline-snip" title="${esc(isNoNeed ? (c.c_reply_author || 'COO replied') : (c.qs_author || ''))}">${esc(isNoNeed ? 'COO replied · No QS needed' : (c.qs_author || ''))}</span>
+          <span class="cdc-inline-time" title="Comment (VN): ${esc(c.client_comment_vn || '—')}${c.qs_done ? ' → QS (VN): ' + esc(c.qs_vn) : (isNoAction ? ' → COO Reply (VN): ' + esc(c.c_reply_vn || '—') : '')}">VN ${esc(shortVnStamp(c.client_comment_vn))}${c.qs_done ? ` → ${esc(shortVnStamp(c.qs_vn))}` : (isNoAction ? ` → ${esc(shortVnStamp(c.c_reply_vn) || c.status)}` : ' → waiting')}</span>
+          <span class="cdc-inline-snip" title="${esc(isNoAction ? (c.qs_no_action_note || c.c_reply_author || 'No Action') : (c.qs_author || ''))}">${esc(isNoAction ? (c.qs_no_action_note ? ('Note: ' + c.qs_no_action_note) : (qReason === 'manual' ? 'Manual · No Action' : 'COO replied · No QS needed')) : (c.qs_author || ''))}</span>
         </div>
         <div class="cdc-head-right">
           ${qsRightPill}
@@ -1939,7 +1996,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
                 ${subLink}
                 ${qt && qt.has_time ? `<span class="lag-pill ${qLag}">Total Time-spent: ${esc(qt.total_log_fmt)}</span>` : ''}
               </div>
-              <span class="author-time">${c.qs_done ? 'Norway ' + esc(c.qs_oslo) : (isNoNeed ? 'No QS needed' : 'Waiting...')}</span>
+              <span class="author-time">${c.qs_done ? 'Norway ' + esc(c.qs_oslo) : (isNoAction ? 'No Action' : 'Waiting...')}</span>
             </div>
             <div class="cdc-pane-content">${qsBodyHtml}</div>
           </div>
@@ -1950,17 +2007,21 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
 }
 
 function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
-  const isLive = !c.fix_done && c.fix_bucket !== 'none';
-  const fLag = c.fix_bucket === 'over' ? 'lag-red'
-             : c.fix_bucket === 'warning' ? 'lag-amber'
-             : c.fix_bucket === 'ongoing' ? 'lag-blue' : 'lag-green';
-  const sev = c.fix_bucket === 'over' ? 'sev-red'
-            : c.fix_bucket === 'warning' ? 'sev-amber'
-            : c.fix_bucket === 'ongoing' ? 'sev-blue' : 'sev-green';
+  const fb = normNoActionBucket(c.fix_bucket);
+  const isNoAction = fb === 'no_action';
+  const isLive = !c.fix_done && !isNoAction && fb !== 'none';
+  const fLag = isNoAction ? 'lag-gray'
+             : fb === 'over' ? 'lag-red'
+             : fb === 'warning' ? 'lag-amber'
+             : fb === 'ongoing' ? 'lag-blue' : 'lag-green';
+  const sev = isNoAction ? 'sev-gray'
+            : fb === 'over' ? 'sev-red'
+            : fb === 'warning' ? 'sev-amber'
+            : fb === 'ongoing' ? 'sev-blue' : 'sev-green';
   const outLabel = c.total_output != null ? `${c.total_output}${c.output_source === 'qs_est' ? ' (QS est)' : ''}` : '—';
-  const badgePrefix = c.fix_bucket === 'warning' ? '⚠️ Risk'
-                    : (c.fix_bucket === 'over' ? (isLive ? '🔴 &gt;7m/o' : '&gt;7m/o')
-                    : (c.fix_bucket === 'ongoing' ? 'WIP' : '≤7m/o'));
+  const badgePrefix = fb === 'warning' ? '⚠️ Risk'
+                    : (fb === 'over' ? (isLive ? '🔴 &gt;7m/o' : '&gt;7m/o')
+                    : (fb === 'ongoing' ? 'WIP' : '≤7m/o'));
 
   const subLink = c.subtask_url
     ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
@@ -1981,6 +2042,12 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
          <div class="cdc-pane-content">${formatRichJiraBody(c.qs_raw_body, fixFocusKey)}</div>
        </div>`
     : '';
+  const noActBanner = isNoAction
+    ? `<div style="margin-bottom:10px;">${buildNoActionBannerHtml(c, 'fixing_speed', '📋 No Action (Excluded from Fixing Speed SLA)', 'Saved in <b>Andon_No_Action</b> for future standardization (excluded from Fixing Speed SLA &amp; Avg).')}</div>`
+    : '';
+  const fixRightPill = isNoAction
+    ? `<span class="lag-pill lag-gray" title="${esc(c.fix_no_action_note || 'Excluded from Fixing Speed SLA')}">No Action${c.fix_no_action_reason === 'manual' ? ' · Manual' : ''}</span>`
+    : `<span class="lag-pill ${fLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix">${lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : (isLive ? fmtSec(lv.fixSec) : '—')}</b>${isLive ? ' ⏱' : ''}</span>`;
 
   return `
     <article class="case-dossier-card ${sev} ${isCollapsed ? 'is-collapsed' : 'is-expanded'}" data-cid="${esc(c.case_id)}">
@@ -1992,10 +2059,10 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
           <span class="lag-pill lag-gray">${esc(c.subtask_status)}</span>
           <span class="cdc-inline-time" title="QS (VN): ${esc(c.qs_vn || '—')} → Close (VN): ${esc(c.subtask_resolved_vn || 'Editing')}">VN ${esc(shortVnStamp(c.qs_vn))} → ${c.fix_done ? esc(shortVnStamp(c.subtask_resolved_vn)) : 'editing'}</span>
-          <span class="cdc-inline-meta">Out: <b>${esc(outLabel)}</b> · Edit: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix_raw">${fmtSec(lv.fixSec)}</b></span>
+          <span class="cdc-inline-meta">${isNoAction && c.fix_no_action_note ? `Note: <b>${esc(c.fix_no_action_note)}</b>` : `Out: <b>${esc(outLabel)}</b> · Edit: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix_raw">${fmtSec(lv.fixSec)}</b>`}</span>
         </div>
         <div class="cdc-head-right">
-          <span class="lag-pill ${fLag}">${badgePrefix}: <b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix">${lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : (isLive ? fmtSec(lv.fixSec) : '—')}</b>${isLive ? ' ⏱' : ''}</span>
+          ${fixRightPill}
           <button class="row-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(fixFocusKey)}')" title="Copy direct link to ${esc(fixFocusKey)}">🔗</button>
           <button class="row-btn" onclick="event.stopPropagation(); toggleDetailRow('${esc(c.case_id)}', '${esc(fixFocusKey)}')">${isCollapsed ? '▼' : '▲'}</button>
         </div>
@@ -2003,12 +2070,13 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
 
       ${isCollapsed ? '' : `
       <div class="cdc-body">
+        ${noActBanner}
         <div class="cdc-speed-bar" style="margin-top:0;padding-top:0;border-top:none;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">
           <div class="ci-metric"><small>QS Complete Time (VN)</small><b style="font-size:12px">${esc(c.qs_vn || '—')}</b></div>
           <div class="ci-metric"><small>Sub-task Close Time (VN)</small><b style="font-size:12px">${c.fix_done ? esc(c.subtask_resolved_vn || c.subtask_resolved_oslo) : 'Editing now...'}</b></div>
           <div class="ci-metric"><small>Total Editing Time</small><b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix_raw">${fmtSec(lv.fixSec)}</b></div>
           <div class="ci-metric"><small>${c.output_source === 'qs_est' ? 'Est. Photo Output (QS)' : 'Photo Output (Jira)'}</small><b>${esc(outLabel)}</b></div>
-          <div class="ci-metric"><small>Speed / Output (&lt;7m)</small><b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix" style="color:${c.fix_bucket==='over'?'var(--red)':(c.fix_bucket==='warning'?'var(--amber)':'var(--green)')}">${lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : '—'}</b></div>
+          <div class="ci-metric"><small>Speed / Output (&lt;7m)</small><b class="live-timer" data-cid="${esc(c.case_id)}" data-kind="fix" style="color:${isNoAction?'var(--muted)':(fb==='over'?'var(--red)':(fb==='warning'?'var(--amber)':'var(--green)'))}">${isNoAction ? 'No Action' : (lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : '—')}</b></div>
         </div>
         ${qsRefHtml}
       </div>`}
@@ -2037,6 +2105,345 @@ function renderDetailsList() {
   }).join('');
 }
 
+// ---------------------------------------------------------------------------
+// Universal Right-Click Context Menu ("No Action" Archive + Persistent DB)
+// ---------------------------------------------------------------------------
+let _ctxTarget = null; // { caseId, metric }
+
+function closeCaseContextMenu() {
+  const menu = document.getElementById('caseCtxMenu');
+  if (menu) menu.style.display = 'none';
+  _ctxTarget = null;
+}
+
+function positionContextMenu(menu, x, y) {
+  menu.style.display = 'block';
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+function openCaseContextMenu(caseId, metric, clientX, clientY, noteMode = false) {
+  const menu = document.getElementById('caseCtxMenu');
+  const c = (STATE.payload?.cases || []).find(x => x.case_id === caseId);
+  if (!menu || !c) return;
+  _ctxTarget = { caseId, metric };
+
+  const curBucket = getMetricBucketForCase(c, metric);
+  const isNoAction = curBucket === 'no_action';
+  const reason = metric === 'client_reply' ? (c.reply_no_action_reason || c.no_reply_reason)
+               : (metric === 'qs_assessment' ? c.qs_no_action_reason : c.fix_no_action_reason);
+  const curNote = metric === 'client_reply' ? (c.reply_no_action_note || '')
+                : (metric === 'qs_assessment' ? (c.qs_no_action_note || '') : (c.fix_no_action_note || ''));
+  const metricLbl = metric === 'client_reply' ? 'Client Reply SLA'
+                  : (metric === 'qs_assessment' ? 'QS Assessment SLA' : 'Fixing Speed SLA');
+  const displayKey = (metric === 'fixing_speed' && c.subtask_id && c.subtask_id !== '—') ? c.subtask_id : c.task_id;
+  const targetUrl = (metric === 'fixing_speed' && c.subtask_url) ? c.subtask_url : c.jira_url;
+
+  if (noteMode) {
+    const op = isNoAction ? 'note' : 'set';
+    menu.innerHTML = `
+      <div class="ctx-head">
+        <span class="ctx-head-id">${esc(displayKey)}</span>
+        <span class="ctx-head-metric">${esc(metricLbl)}</span>
+      </div>
+      <div class="ctx-note-box">
+        <input class="ctx-note-input" id="ctxNoteInput" type="text" maxlength="250"
+               placeholder="Why No Action? (saved to DB)" value="${esc(curNote)}">
+        <div class="ctx-note-chips">
+          <button class="ctx-chip" type="button" data-chip="Internal note">Internal note</button>
+          <button class="ctx-chip" type="button" data-chip="Delivery only">Delivery only</button>
+          <button class="ctx-chip" type="button" data-chip="No inform needed">No inform needed</button>
+          <button class="ctx-chip" type="button" data-chip="Duplicate / Test">Duplicate / Test</button>
+        </div>
+        <div class="ctx-note-actions">
+          <button class="ctx-btn-sm" type="button" id="ctxNoteCancel">Cancel</button>
+          <button class="ctx-btn-sm primary" type="button" id="ctxNoteSave">Save to No Action</button>
+        </div>
+      </div>
+    `;
+    positionContextMenu(menu, clientX, clientY);
+    const inp = document.getElementById('ctxNoteInput');
+    if (inp) {
+      inp.focus();
+      inp.select();
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          const val = inp.value.trim();
+          closeCaseContextMenu();
+          submitCaseNoAction(caseId, metric, op, val);
+        } else if (ev.key === 'Escape') {
+          closeCaseContextMenu();
+        }
+      });
+    }
+    menu.querySelectorAll('.ctx-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (inp) { inp.value = btn.dataset.chip || ''; inp.focus(); }
+      });
+    });
+    document.getElementById('ctxNoteCancel')?.addEventListener('click', closeCaseContextMenu);
+    document.getElementById('ctxNoteSave')?.addEventListener('click', () => {
+      const val = inp ? inp.value.trim() : '';
+      closeCaseContextMenu();
+      submitCaseNoAction(caseId, metric, op, val);
+    });
+    return;
+  }
+
+  menu.innerHTML = `
+    <div class="ctx-head">
+      <span class="ctx-head-id">${esc(displayKey)}</span>
+      <span class="ctx-head-metric">${esc(metricLbl)}</span>
+    </div>
+    ${!isNoAction ? `
+      <button class="ctx-item ctx-danger" type="button" id="ctxMoveNoAction">🚫 No Action (Archive &amp; Exclude)</button>
+      <button class="ctx-item" type="button" id="ctxMoveWithNote">📝 No Action with Note…</button>
+    ` : `
+      ${reason === 'manual' ? `<button class="ctx-item ctx-restore" type="button" id="ctxRestoreCase">↩️ Restore to Active SLA</button>` : ''}
+      <button class="ctx-item" type="button" id="ctxEditNote">📝 ${curNote ? 'Edit' : 'Add'} Note in DB…</button>
+    `}
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" type="button" id="ctxOpenJira">📋 Open ${esc(displayKey)} in Jira</button>
+    <button class="ctx-item" type="button" id="ctxCopyLink">🔗 Copy Direct Case Link</button>
+  `;
+  positionContextMenu(menu, clientX, clientY);
+
+  document.getElementById('ctxMoveNoAction')?.addEventListener('click', () => {
+    closeCaseContextMenu();
+    submitCaseNoAction(caseId, metric, 'set', '');
+  });
+  document.getElementById('ctxMoveWithNote')?.addEventListener('click', () => {
+    const r = menu.getBoundingClientRect();
+    openCaseContextMenu(caseId, metric, r.left, r.top, true);
+  });
+  document.getElementById('ctxRestoreCase')?.addEventListener('click', () => {
+    closeCaseContextMenu();
+    submitCaseNoAction(caseId, metric, 'restore', '');
+  });
+  document.getElementById('ctxEditNote')?.addEventListener('click', () => {
+    const r = menu.getBoundingClientRect();
+    openCaseContextMenu(caseId, metric, r.left, r.top, true);
+  });
+  document.getElementById('ctxOpenJira')?.addEventListener('click', () => {
+    closeCaseContextMenu();
+    if (targetUrl) window.open(targetUrl, '_blank', 'noopener');
+  });
+  document.getElementById('ctxCopyLink')?.addEventListener('click', () => {
+    closeCaseContextMenu();
+    copyCaseLink(null, caseId, displayKey);
+  });
+}
+
+function recomputeLocalCards() {
+  if (!STATE.payload || !Array.isArray(STATE.payload.cases)) return;
+  const cases = STATE.payload.cases;
+  const countB = (arr, field, b) => arr.filter(x => normNoActionBucket(x[field]) === b).length;
+  const avg = vals => vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+  const calcPL = (withinCnt, overCnt, openBreachCnt) => {
+    const comp = withinCnt + overCnt;
+    const pct = comp > 0 ? Math.round((100 * withinCnt) / comp) : (openBreachCnt > 0 ? 0 : 100);
+    const light = pct >= 90 ? 'green' : (pct >= 80 ? 'amber' : 'red');
+    return { pct, light };
+  };
+
+  (STATE.payload.cards || []).forEach(card => {
+    if (card.id === 'client_reply') {
+      const rOver = countB(cases, 'reply_bucket', 'over');
+      const rWarn = countB(cases, 'reply_bucket', 'warning');
+      const rWithin = countB(cases, 'reply_bucket', 'within');
+      const rOngoing = countB(cases, 'reply_bucket', 'ongoing');
+      const rNoAct = countB(cases, 'reply_bucket', 'no_action');
+      const rDone = cases.filter(c => c.c_reply_done && ['over', 'within'].includes(normNoActionBucket(c.reply_bucket)) && c.reply_sec != null).map(c => c.reply_sec);
+      const rAvg = avg(rDone);
+      const rOpenBreach = cases.filter(c => normNoActionBucket(c.reply_bucket) === 'over' && !c.c_reply_done).length;
+      const pl = calcPL(rWithin, rOver, rOpenBreach);
+      Object.assign(card, {
+        avg_sec: rAvg != null ? Math.round(rAvg * 10) / 10 : null,
+        avg_fmt: rAvg != null ? fmtSec(rAvg) : 'No replies yet',
+        compliance_pct: pl.pct, light: pl.light,
+        over_count: rOver, warning_count: rWarn, within_count: rWithin, ongoing_count: rOngoing,
+        no_action_count: rNoAct, ongoing_breach: rOpenBreach,
+        total_count: rOver + rWarn + rWithin + rOngoing,
+        subtitle: `Avg of ${rDone.length} replied comments`,
+      });
+    } else if (card.id === 'qs_assessment') {
+      const qOver = countB(cases, 'qs_bucket', 'over');
+      const qWarn = countB(cases, 'qs_bucket', 'warning');
+      const qWithin = countB(cases, 'qs_bucket', 'within');
+      const qOngoing = countB(cases, 'qs_bucket', 'ongoing');
+      const qNoAct = countB(cases, 'qs_bucket', 'no_action');
+      const qDone = cases.filter(c => c.qs_done && ['over', 'within'].includes(normNoActionBucket(c.qs_bucket)) && c.qs_sec != null).map(c => c.qs_sec);
+      const qAvg = avg(qDone);
+      const qOpenBreach = cases.filter(c => normNoActionBucket(c.qs_bucket) === 'over' && !c.qs_done).length;
+      const pl = calcPL(qWithin, qOver, qOpenBreach);
+      Object.assign(card, {
+        avg_sec: qAvg != null ? Math.round(qAvg * 10) / 10 : null,
+        avg_fmt: qAvg != null ? fmtSec(qAvg) : 'No tables yet',
+        compliance_pct: pl.pct, light: pl.light,
+        over_count: qOver, warning_count: qWarn, within_count: qWithin, ongoing_count: qOngoing,
+        no_action_count: qNoAct, ongoing_breach: qOpenBreach,
+        total_count: qOver + qWarn + qWithin + qOngoing,
+        subtitle: `Avg of ${qDone.length} logged assessment tables`,
+      });
+    } else if (card.id === 'fixing_speed') {
+      const fCases = cases.filter(c => normNoActionBucket(c.fix_bucket) !== 'none');
+      const fOver = countB(fCases, 'fix_bucket', 'over');
+      const fWarn = countB(fCases, 'fix_bucket', 'warning');
+      const fWithin = countB(fCases, 'fix_bucket', 'within');
+      const fOngoing = countB(fCases, 'fix_bucket', 'ongoing');
+      const fNoAct = countB(fCases, 'fix_bucket', 'no_action');
+      const fDone = fCases.filter(c => c.fix_done && ['over', 'within'].includes(normNoActionBucket(c.fix_bucket)) && c.fix_speed_sec != null).map(c => c.fix_speed_sec);
+      const fAvg = avg(fDone);
+      const fOpenBreach = fCases.filter(c => normNoActionBucket(c.fix_bucket) === 'over' && !c.fix_done).length;
+      const pl = calcPL(fWithin, fOver, fOpenBreach);
+      Object.assign(card, {
+        avg_sec: fAvg != null ? Math.round(fAvg * 10) / 10 : null,
+        avg_fmt: fAvg != null ? `${fmtSec(fAvg)}/o` : 'No closed fix',
+        compliance_pct: pl.pct, light: pl.light,
+        over_count: fOver, warning_count: fWarn, within_count: fWithin, ongoing_count: fOngoing,
+        no_action_count: fNoAct, ongoing_breach: fOpenBreach,
+        total_count: fOver + fWarn + fWithin + fOngoing,
+        subtitle: `Avg per output (${fDone.length} closed subtasks)`,
+      });
+    }
+  });
+}
+
+async function submitCaseNoAction(caseId, metric, op = 'set', reasonNote = '') {
+  const c = (STATE.payload?.cases || []).find(x => x.case_id === caseId);
+  if (!c) return;
+  const cfg = metric === 'client_reply'
+    ? { bKey: 'reply_bucket', fKey: 'reply_fmt', rKey: 'reply_no_action_reason', nKey: 'reply_no_action_note', aKey: 'reply_no_action_at_vn', pbKey: 'reply_prev_bucket', pfKey: 'reply_prev_fmt', origKey: '_orig_reply' }
+    : (metric === 'qs_assessment'
+        ? { bKey: 'qs_bucket', fKey: 'qs_fmt', rKey: 'qs_no_action_reason', nKey: 'qs_no_action_note', aKey: 'qs_no_action_at_vn', pbKey: 'qs_prev_bucket', pfKey: 'qs_prev_fmt', origKey: '_orig_qs' }
+        : { bKey: 'fix_bucket', fKey: 'fix_speed_fmt', rKey: 'fix_no_action_reason', nKey: 'fix_no_action_note', aKey: 'fix_no_action_at_vn', pbKey: 'fix_prev_bucket', pfKey: 'fix_prev_fmt', origKey: '_orig_fix' });
+
+  const prevBucket = normNoActionBucket(c[cfg.bKey]);
+  const prevFmt = c[cfg.fKey] || '';
+  const prevSnap = {
+    b: c[cfg.bKey], f: c[cfg.fKey], r: c[cfg.rKey], n: c[cfg.nKey], a: c[cfg.aKey], pb: c[cfg.pbKey], pf: c[cfg.pfKey],
+    qsB: c.qs_bucket
+  };
+
+  if (op === 'set') {
+    if (!c[cfg.origKey]) c[cfg.origKey] = { b: prevBucket, f: prevFmt, r: c[cfg.rKey] || '', qsB: c.qs_bucket };
+    c[cfg.bKey] = 'no_action';
+    c[cfg.fKey] = 'No Action';
+    if (prevBucket !== 'no_action') {
+      c[cfg.rKey] = 'manual';
+      c[cfg.pbKey] = prevBucket;
+      c[cfg.pfKey] = prevFmt;
+    }
+    if (metric === 'client_reply') c.no_reply_reason = c[cfg.rKey];
+    c[cfg.nKey] = reasonNote;
+    c[cfg.aKey] = vnTodayStr() + ' (saving)';
+    if (metric === 'client_reply' && !c.qs_done && ['ongoing', 'warning', 'over'].includes(normNoActionBucket(c.qs_bucket))) {
+      c.qs_bucket = 'none';
+    }
+  } else if (op === 'note') {
+    c[cfg.nKey] = reasonNote;
+  } else if (op === 'restore') {
+    const orig = c[cfg.origKey] || { b: c[cfg.pbKey] || 'within', f: c[cfg.pfKey] || '—', r: '' };
+    c[cfg.bKey] = orig.b || 'within';
+    c[cfg.fKey] = orig.f || '—';
+    c[cfg.rKey] = orig.r || '';
+    if (metric === 'client_reply') c.no_reply_reason = '';
+    c[cfg.nKey] = '';
+    c[cfg.aKey] = '';
+    if (metric === 'client_reply' && orig.qsB && c.qs_bucket === 'none') {
+      c.qs_bucket = orig.qsB;
+    }
+  }
+
+  recomputeLocalCards();
+  renderAll();
+  showNotice(op === 'restore' ? `↩️ Restoring ${c.task_id}...` : `💾 Saving ${c.task_id} to No Action DB...`, 'info');
+
+  if (!GAS_URL) {
+    showNotice(`✓ Updated locally (${c.task_id})`, 'ok');
+    setTimeout(() => hideNotice(), 2200);
+    return;
+  }
+
+  try {
+    const qs = new URLSearchParams({
+      action: 'noaction',
+      op,
+      metric,
+      case_id: caseId,
+      task_id: c.task_id || '',
+      subtask_id: (c.subtask_id && c.subtask_id !== '—') ? c.subtask_id : '',
+      reason: reasonNote,
+      client_tag: (c.client_tag && c.client_tag !== '—') ? c.client_tag : '',
+      case_date_vn: c.client_comment_date_vn || '',
+      prev_bucket: prevBucket !== 'no_action' ? prevBucket : (c[cfg.pbKey] || ''),
+      prev_fmt: prevBucket !== 'no_action' ? prevFmt : (c[cfg.pfKey] || ''),
+      snippet: String(c.client_comment_snippet || '').slice(0, 160),
+    });
+    const res = await fetch(`${GAS_URL}?${qs.toString()}`).then(r => r.json());
+    if (!res || !res.ok) throw new Error(res?.error || 'Failed to save No Action');
+    if (res.override && op !== 'restore') {
+      c[cfg.aKey] = res.override.marked_at_vn || c[cfg.aKey];
+    }
+    clearClientPeriodCache();
+    writeCachedPeriod(periodCacheKey(), STATE.payload);
+    renderDetails();
+    showNotice(
+      op === 'restore'
+        ? `✓ Restored ${c.task_id} back to active SLA`
+        : (op === 'note' ? `✓ Updated No Action note in DB (${c.task_id})` : `✓ Moved ${c.task_id} to No Action (saved to Sheet)`),
+      'ok'
+    );
+    setTimeout(() => hideNotice(), 2800);
+  } catch (err) {
+    c[cfg.bKey] = prevSnap.b;
+    c[cfg.fKey] = prevSnap.f;
+    c[cfg.rKey] = prevSnap.r;
+    c[cfg.nKey] = prevSnap.n;
+    c[cfg.aKey] = prevSnap.a;
+    c[cfg.pbKey] = prevSnap.pb;
+    c[cfg.pfKey] = prevSnap.pf;
+    c.qs_bucket = prevSnap.qsB;
+    recomputeLocalCards();
+    renderAll();
+    showNotice(`Error: ${err.message}`, 'err');
+    setTimeout(() => hideNotice(), 4000);
+  }
+}
+
+function bindCaseContextMenuHandlers() {
+  const grid = document.getElementById('casesGrid');
+  if (grid && !grid._ctxBound) {
+    grid._ctxBound = true;
+    grid.addEventListener('contextmenu', (e) => {
+      const card = e.target.closest('.case-dossier-card[data-cid]');
+      if (!card || e.shiftKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openCaseContextMenu(card.dataset.cid, STATE.activeMetric || 'client_reply', e.clientX, e.clientY, false);
+    });
+  }
+  if (!document._ctxDocBound) {
+    document._ctxDocBound = true;
+    document.addEventListener('click', (e) => {
+      const menu = document.getElementById('caseCtxMenu');
+      if (menu && menu.style.display !== 'none' && !e.target.closest('#caseCtxMenu')) {
+        closeCaseContextMenu();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeCaseContextMenu();
+    });
+    window.addEventListener('scroll', closeCaseContextMenu, { passive: true });
+  }
+}
+
 function updateLiveTimersInDom() {
   if (!STATE.payload) return;
   const map = new Map((STATE.payload.cases || []).map(c => [c.case_id, c]));
@@ -2045,10 +2452,10 @@ function updateLiveTimersInDom() {
     if (!c) return;
     const lv = liveCaseSeconds(c);
     const k = el.dataset.kind;
-    if (k === 'reply' && !c.c_reply_done && c.reply_bucket !== 'none' && c.reply_bucket !== 'no_reply_closed') el.textContent = fmtSec(lv.replySec);
-    else if (k === 'qs' && !c.qs_done && c.qs_bucket !== 'none' && c.qs_bucket !== 'no_need_assessment') el.textContent = fmtSec(lv.qsSec);
-    else if (k === 'fix' && !c.fix_done && c.fix_bucket !== 'none') el.textContent = lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : fmtSec(lv.fixSec);
-    else if (k === 'fix_raw' && !c.fix_done && c.fix_bucket !== 'none') el.textContent = fmtSec(lv.fixSec);
+    if (k === 'reply' && !c.c_reply_done && normNoActionBucket(c.reply_bucket) !== 'none' && normNoActionBucket(c.reply_bucket) !== 'no_action') el.textContent = fmtSec(lv.replySec);
+    else if (k === 'qs' && !c.qs_done && normNoActionBucket(c.qs_bucket) !== 'none' && normNoActionBucket(c.qs_bucket) !== 'no_action') el.textContent = fmtSec(lv.qsSec);
+    else if (k === 'fix' && !c.fix_done && normNoActionBucket(c.fix_bucket) !== 'none' && normNoActionBucket(c.fix_bucket) !== 'no_action') el.textContent = lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : fmtSec(lv.fixSec);
+    else if (k === 'fix_raw' && !c.fix_done && normNoActionBucket(c.fix_bucket) !== 'none' && normNoActionBucket(c.fix_bucket) !== 'no_action') el.textContent = fmtSec(lv.fixSec);
   });
 }
 
@@ -2199,18 +2606,18 @@ function renderDossier() {
       </div>
       <div class="ms-box ${msCls(c.qs_bucket, lv.qsSec, 600)}">
         <div class="ms-lbl">2. QS Table (&lt;10m)</div>
-        <div class="ms-time">${c.qs_done ? 'Norway ' + esc(c.qs_oslo) : 'Waiting...'}</div>
-        <div class="ms-val">${c.qs_bucket === 'none' ? '—' : fmtSec(lv.qsSec)}</div>
+        <div class="ms-time">${c.qs_done ? 'Norway ' + esc(c.qs_oslo) : (normNoActionBucket(c.qs_bucket) === 'no_action' ? 'No Action' : 'Waiting...')}</div>
+        <div class="ms-val">${normNoActionBucket(c.qs_bucket) === 'none' ? '—' : (normNoActionBucket(c.qs_bucket) === 'no_action' ? 'No Action' : fmtSec(lv.qsSec))}</div>
       </div>
       <div class="ms-box ${msCls(c.reply_bucket, lv.replySec, 1800)}">
         <div class="ms-lbl">3. C- Reply (&lt;30m)</div>
-        <div class="ms-time">${c.c_reply_done ? 'Norway ' + esc(c.c_reply_oslo) : 'Waiting...'}</div>
-        <div class="ms-val">${c.reply_bucket === 'none' ? '—' : fmtSec(lv.replySec)}</div>
+        <div class="ms-time">${c.c_reply_done ? 'Norway ' + esc(c.c_reply_oslo) : (normNoActionBucket(c.reply_bucket) === 'no_action' ? 'No Action' : 'Waiting...')}</div>
+        <div class="ms-val">${normNoActionBucket(c.reply_bucket) === 'none' ? '—' : (normNoActionBucket(c.reply_bucket) === 'no_action' ? 'No Action' : fmtSec(lv.replySec))}</div>
       </div>
       <div class="ms-box ${msCls(c.fix_bucket, lv.fixSpeedSec, 420)}">
         <div class="ms-lbl">4. Fix (&lt;7m/o)</div>
-        <div class="ms-time">${c.fix_done ? 'Closed ' + esc(c.subtask_resolved_oslo) : (c.fix_bucket === 'ongoing' ? 'Editing...' : 'Not started')}</div>
-        <div class="ms-val">${lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : fmtSec(lv.fixSec)}</div>
+        <div class="ms-time">${c.fix_done ? 'Closed ' + esc(c.subtask_resolved_oslo) : (normNoActionBucket(c.fix_bucket) === 'no_action' ? 'No Action' : (c.fix_bucket === 'ongoing' ? 'Editing...' : 'Not started'))}</div>
+        <div class="ms-val">${normNoActionBucket(c.fix_bucket) === 'no_action' ? 'No Action' : (lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : fmtSec(lv.fixSec))}</div>
       </div>
     </div>
 
@@ -2328,6 +2735,7 @@ if (typeof ResizeObserver !== 'undefined') {
 
 updateTopbarHeightVar();
 bindImageAttachmentPreviewEvents();
+bindCaseContextMenuHandlers();
 updateClocks();
 if (!applyRouteFromHash(true)) {
   syncUrlHash(false);
