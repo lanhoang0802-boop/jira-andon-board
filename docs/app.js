@@ -44,6 +44,15 @@ const METRIC_CFG = {
   dev_labels:     { dataset: 'main_cases',    bKey: 'label_dev_bucket',  fKey: 'label_dev_prev_fmt',rKey: 'label_dev_no_action_reason',nKey:'label_dev_no_action_note',aKey: 'label_dev_no_action_at_vn',pbKey:'label_dev_prev_bucket',  pfKey: 'label_dev_prev_fmt',  origKey: '_orig_label_dev',  label: 'Deviation Labels',       preferSubtask: false },
 };
 
+function caseJiraUrl(c) {
+  return (c && c.jira_url) ? c.jira_url : `${JIRA_BASE_URL}/browse/${(c && c.task_id) || ''}`;
+}
+function caseSubUrl(c) {
+  if (!c) return '';
+  if (c.subtask_url) return c.subtask_url;
+  return (c.subtask_id && c.subtask_id !== '—') ? `${JIRA_BASE_URL}/browse/${c.subtask_id}` : '';
+}
+
 function getMetricDataset(metricId) {
   const cfg = METRIC_CFG[metricId || STATE.activeMetric];
   const dsKey = cfg ? cfg.dataset : 'cases';
@@ -683,7 +692,7 @@ function exportCsv() {
           idx + 1, c.created_vn || c.created_date_vn || '', c.task_id || '', c.subtask_id && c.subtask_id !== '—' ? c.subtask_id : '',
           c.client_tag || '', c.status || '', c.assessment_points || '', c.labels || '',
           c.team || '', c.operator || '', c.quality_controller || '', b, cleanTextForCsv(noActInfo),
-          c.jira_url || '', `${basePageUrl}${deepHash}`
+          c.jira_url || caseJiraUrl(c), `${basePageUrl}${deepHash}`
         ].map(csvEsc).join(','));
       } else {
         lines.push([
@@ -693,7 +702,7 @@ function exportCsv() {
           c.qc2_active_fmt || '', c.qc2_wait_fmt || '', c.photos_total ?? '',
           c.qc2_sec_per_photo != null ? c.qc2_sec_per_photo : '', c.qc2_skipped_12s ? 'YES' : '',
           c.cpp != null ? c.cpp : '', c.reject_count ?? 0, c.labels || '', b, cleanTextForCsv(noActInfo),
-          c.subtask_url || c.jira_url || '', `${basePageUrl}${deepHash}`
+          c.subtask_url || caseSubUrl(c) || caseJiraUrl(c), `${basePageUrl}${deepHash}`
         ].map(csvEsc).join(','));
       }
     });
@@ -2050,7 +2059,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
       <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}', '${esc(c.task_id)}')">
         <div class="cdc-head-left">
           <span class="cdc-idx-badge">#${idx}</span>
-          <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task ${esc(c.task_id)} in Jira">📋 ${esc(c.task_id)} ↗</a>
+          <a class="task-pill-link" href="${esc(caseJiraUrl(c))}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task ${esc(c.task_id)} in Jira">📋 ${esc(c.task_id)} ↗</a>
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
           <span class="cdc-inline-time" title="Client Comment (VN): ${esc(c.client_comment_vn || '—')}${c.c_reply_done ? ' → Reply (VN): ' + esc(c.c_reply_vn) : ''}">VN ${esc(shortVnStamp(c.client_comment_vn))}${c.c_reply_done ? ` → ${esc(shortVnStamp(c.c_reply_vn))}` : (isNoAction ? ` · ${esc(c.status)}` : ' → waiting')}</span>
           <span class="cdc-inline-snip" title="${esc(c.client_comment_snippet || '')}">${esc(c.client_comment_snippet || '')}</span>
@@ -2070,7 +2079,7 @@ function renderClientReplyCard(c, lv, isCollapsed, idx) {
             <div class="cdc-pane-bar client-bar">
               <div class="cdc-pane-title">
                 <span>👤 Client Comment</span>
-                <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>
+                <a class="task-pill-link" href="${esc(caseJiraUrl(c))}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>
               </div>
               <span class="author-time">Norway ${esc(c.client_comment_oslo || '—')}</span>
             </div>
@@ -2108,7 +2117,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
                     : (qb === 'ongoing' ? 'Wait' : '≤10m'));
 
   const subLink = c.subtask_url
-    ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
+    ? `<a class="sub-pill-link" href="${esc(caseSubUrl(c))}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
     : `<span class="lag-pill lag-gray">Main Task</span>`;
 
   const qsFocusKey = c.subtask_id && c.subtask_id !== '—' ? c.subtask_id : c.task_id;
@@ -2151,7 +2160,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
       <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}', '${esc(qsFocusKey)}')">
         <div class="cdc-head-left">
           <span class="cdc-idx-badge">#${idx}</span>
-          <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
+          <a class="task-pill-link" href="${esc(caseJiraUrl(c))}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
           ${subLink}
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
           <span class="cdc-inline-time" title="Comment (VN): ${esc(c.client_comment_vn || '—')}${c.qs_done ? ' → QS (VN): ' + esc(c.qs_vn) : (isNoAction ? ' → COO Reply (VN): ' + esc(c.c_reply_vn || '—') : '')}">VN ${esc(shortVnStamp(c.client_comment_vn))}${c.qs_done ? ` → ${esc(shortVnStamp(c.qs_vn))}` : (isNoAction ? ` → ${esc(shortVnStamp(c.c_reply_vn) || c.status)}` : ' → waiting')}</span>
@@ -2171,7 +2180,7 @@ function renderQsAssessmentCard(c, lv, isCollapsed, idx) {
             <div class="cdc-pane-bar client-bar">
               <div class="cdc-pane-title">
                 <span>👤 Client Comment (Start)</span>
-                <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>
+                <a class="task-pill-link" href="${esc(caseJiraUrl(c))}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>
               </div>
               <span class="author-time">Norway ${esc(c.client_comment_oslo || '—')}</span>
             </div>
@@ -2213,7 +2222,7 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
                     : (fb === 'ongoing' ? 'WIP' : '≤7m/o'));
 
   const subLink = c.subtask_url
-    ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
+    ? `<a class="sub-pill-link" href="${esc(caseSubUrl(c))}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Sub-task ${esc(c.subtask_id)} in Jira">↳ ${esc(c.subtask_id)} ↗</a>`
     : `<span class="lag-pill lag-gray">${esc(c.subtask_id)}</span>`;
 
   const qt = c.qs_table;
@@ -2244,7 +2253,7 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
         <div class="cdc-head-left">
           <span class="cdc-idx-badge">#${idx}</span>
           ${subLink}
-          <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
+          <a class="task-pill-link" href="${esc(caseJiraUrl(c))}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open Main Task in Jira">📋 ${esc(c.task_id)} ↗</a>
           <span class="cdc-client-name" title="${esc(c.client_tag)}">${esc(c.client_tag)}</span>
           <span class="lag-pill lag-gray">${esc(c.subtask_status)}</span>
           <span class="cdc-inline-time" title="QS (VN): ${esc(c.qs_vn || '—')} → Close (VN): ${esc(c.subtask_resolved_vn || 'Editing')}">VN ${esc(shortVnStamp(c.qs_vn))} → ${c.fix_done ? esc(shortVnStamp(c.subtask_resolved_vn)) : 'editing'}</span>
@@ -2305,8 +2314,8 @@ function renderQc2HandoverCard(c, lv, isCollapsed, idx) {
         <div class="cdc-head-main">
           <div class="cdc-head-top">
             <span class="case-num">#${idx}</span>
-            <a class="sub-pill-link" href="${esc(c.subtask_url || c.jira_url)}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
-            ${c.task_id && c.task_id !== c.subtask_id ? `<a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>` : ''}
+            <a class="sub-pill-link" href="${esc(caseSubUrl(c) || caseJiraUrl(c))}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
+            ${c.task_id && c.task_id !== c.subtask_id ? `<a class="task-pill-link" href="${esc(caseJiraUrl(c))}" target="_blank" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>` : ''}
             <span class="ai56-chip">${esc(c.team || 'Other')}</span>
             <strong class="cdc-client">${esc(c.operator || 'Unassigned')}</strong>
           </div>
@@ -2356,7 +2365,7 @@ function renderQc2ControllerCard(c, lv, isCollapsed, idx) {
         <div class="cdc-head-main">
           <div class="cdc-head-top">
             <span class="case-num">#${idx}</span>
-            <a class="sub-pill-link" href="${esc(c.subtask_url || c.jira_url)}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
+            <a class="sub-pill-link" href="${esc(caseSubUrl(c) || caseJiraUrl(c))}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
             <span class="ai56-chip">${esc(c.team || 'Other')}</span>
             <strong class="cdc-client">${esc(c.quality_controller || 'Unassigned')}</strong>
             ${skipBadge}
@@ -2395,8 +2404,8 @@ function renderSubtaskDevCard(c, metricId, isCollapsed, idx) {
         <div class="cdc-head-main">
           <div class="cdc-head-top">
             <span class="case-num">#${idx}</span>
-            <a class="sub-pill-link" href="${esc(c.subtask_url || c.jira_url)}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
-            ${c.task_id && c.task_id !== c.subtask_id ? `<a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>` : ''}
+            <a class="sub-pill-link" href="${esc(caseSubUrl(c) || caseJiraUrl(c))}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
+            ${c.task_id && c.task_id !== c.subtask_id ? `<a class="task-pill-link" href="${esc(caseJiraUrl(c))}" target="_blank" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>` : ''}
             <span class="ai56-chip">${esc(c.team || 'Other')}</span>
             <strong class="cdc-client">${esc(metricId === 'qs_dev' ? (c.quality_controller || 'Unassigned') : (c.operator || 'Unassigned'))}</strong>
           </div>
@@ -2438,8 +2447,8 @@ function renderMainDevCard(c, metricId, isCollapsed, idx) {
         <div class="cdc-head-main">
           <div class="cdc-head-top">
             <span class="case-num">#${idx}</span>
-            <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" onclick="event.stopPropagation()">📋 ${esc(c.task_id)} ↗</a>
-            ${c.subtask_id && c.subtask_id !== '—' ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>` : ''}
+            <a class="task-pill-link" href="${esc(caseJiraUrl(c))}" target="_blank" onclick="event.stopPropagation()">📋 ${esc(c.task_id)} ↗</a>
+            ${c.subtask_id && c.subtask_id !== '—' ? `<a class="sub-pill-link" href="${esc(caseSubUrl(c))}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>` : ''}
             <strong class="cdc-client">${esc(c.client_tag || 'Other')}</strong>
           </div>
           <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.created_vn || c.created_date_vn))} · ${esc(c.assessment_points || 'Unassessed')} · ${c.team ? esc(c.team) + ' · ' : ''}<span class="cdc-head-snip">${esc(lbls.join(', ') || c.summary || '')}</span></div>
@@ -2515,7 +2524,7 @@ function openCaseContextMenu(caseId, metric, clientX, clientY, noteMode = false)
   const curNote = c[cfg.nKey] || '';
   const metricLbl = cfg.label;
   const displayKey = (cfg.preferSubtask && c.subtask_id && c.subtask_id !== '—') ? c.subtask_id : c.task_id;
-  const targetUrl = (cfg.preferSubtask && c.subtask_url) ? c.subtask_url : c.jira_url;
+  const targetUrl = (cfg.preferSubtask && caseSubUrl(c)) ? caseSubUrl(c) : caseJiraUrl(c);
 
   if (noteMode) {
     const op = isNoAction ? 'note' : 'set';
@@ -3155,8 +3164,8 @@ function renderDossier() {
     <div class="sh-top">
       <div>
         <div class="sh-links">
-          <a class="jira-link" href="${esc(c.jira_url)}" target="_blank" rel="noopener">${esc(c.task_id)} ↗</a>
-          ${c.subtask_url ? `<a class="jira-link" style="font-size:14px;color:var(--text-2)" href="${esc(c.subtask_url)}" target="_blank" rel="noopener">↳ ${esc(c.subtask_id)} ↗</a>` : ''}
+          <a class="jira-link" href="${esc(caseJiraUrl(c))}" target="_blank" rel="noopener">${esc(c.task_id)} ↗</a>
+          ${caseSubUrl(c) ? `<a class="jira-link" style="font-size:14px;color:var(--text-2)" href="${esc(caseSubUrl(c))}" target="_blank" rel="noopener">↳ ${esc(c.subtask_id)} ↗</a>` : ''}
           <span class="ci-badge cb-blue">${esc(c.client_tag)}</span>
           <span class="ci-badge" style="background:var(--gray-soft);color:var(--text-2)">${esc(c.status)}</span>
         </div>

@@ -3689,7 +3689,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   for (var si2 = 0; si2 < subKeysList.length; si2++) {
     var sk2 = subKeysList[si2];
     var subR = subMap[sk2];
-    if (/^Cancelled$/i.test(subR.status || '')) continue;
+    if (/^Cancelled$/i.test(subR.status || '') || /^cancel\b/i.test(String(subR.summary || '').trim())) continue;
     var az = analyzeSubtaskForAi56_(subR, refNow);
 
     var parentKey = '';
@@ -3710,9 +3710,9 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     var inCreated = (crDateVn >= period.start && crDateVn <= period.end);
     var isClosedSub = /^(Closed|Done|Resolved)$/i.test(subR.status || '');
 
-    // Card 04: QC2 Handover SOP (>= 30m before Deadline)
+    // Card 04: QC2 Handover SOP (>= 30m before Deadline, requires Responsible Operator per AI56)
     var bDl = 'none', dlDone = false, dlNoActReason = '', dlNoActNote = '', dlNoActAt = '', dlPrevB = '', dlPrevFmt = '';
-    var inDlWindow = !!az.dlDt && (
+    var inDlWindow = !!az.opRaw && !!az.dlDt && (
       (dlDateVn >= period.start && dlDateVn <= period.end) ||
       (fqDateVn && fqDateVn >= period.start && fqDateVn <= period.end)
     );
@@ -3736,11 +3736,11 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       }
     }
 
-    // Card 05: Quality Controller SOP (Finish QC < 30m)
+    // Card 05: Quality Controller SOP (Finish QC < 30m, requires Responsible Operator per AI56)
     var bCtrl = 'none', ctrlDone = false, ctrlNoActReason = '', ctrlNoActNote = '', ctrlNoActAt = '', ctrlPrevB = '', ctrlPrevFmt = '';
     var hasQc2Activity = (az.qc2Rounds.length > 0 || az.isInQc2Now);
     var ctrlAnchorDate = lqDateVn || fqDateVn || crDateVn;
-    var inCtrlWindow = hasQc2Activity && (
+    var inCtrlWindow = !!az.opRaw && hasQc2Activity && (
       (ctrlAnchorDate >= period.start && ctrlAnchorDate <= period.end) ||
       (az.isInQc2Now && includesTodayVn)
     );
@@ -3798,63 +3798,60 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
                      bTeam === 'over' || bTeam === 'warning' || bTeam === 'no_action' ||
                      bQsDev === 'over' || bQsDev === 'warning' || bQsDev === 'no_action');
 
-    subtaskCases.push({
+    // Compact sparse payload object so Month (1700+ subtasks) fits comfortably inside GAS RAM Cache!
+    var scObj = {
       case_id: sk2,
       subtask_id: sk2,
       task_id: parentKey || sk2,
-      jira_url: cfg.baseUrl + '/browse/' + (parentKey || sk2),
-      subtask_url: cfg.baseUrl + '/browse/' + sk2,
-      summary: isFlagged ? String(subR.summary || '').slice(0, 140) : String(subR.summary || '').slice(0, 75),
+      summary: isFlagged ? String(subR.summary || '').slice(0, 120) : String(subR.summary || '').slice(0, 50),
       status: subR.status || '',
       client_tag: clientDisplay,
-      labels: subR.labels || '',
       operator: az.opClean,
-      operator_raw: isFlagged ? az.opRaw : '',
       team: az.team,
       quality_controller: az.qcClean,
-      qc_raw: isFlagged ? az.qcRaw : '',
-      cpp: az.cppVal,
-      opp: subR.opp || '',
-      is_cpp_dev: az.isCppDev,
-      photos_total: az.photosTot,
-      reject_count: az.rejectTotal,
       created_date_vn: crDateVn,
-      created_vn: az.crVn,
-      resolved_vn: az.resVn,
-      deadline_vn: az.dlVn,
-      deadline_utc: az.dlUtc,
-      first_qc2_vn: az.firstQc2Vn,
-      last_qc2_vn: az.lastQc2Vn,
-      is_in_qc2_now: az.isInQc2Now,
-      live_qc2_start_utc: az.liveQc2StartUtc,
-      qc2_dl_done: dlDone,
-      qc2_dl_gap_sec: az.dlGapSec,
-      qc2_dl_rem_sec: az.dlRemSec,
-      qc2_dl_fmt: bDl === 'no_action' ? 'No Action' : (az.firstQc2Dt ? fmtSignedLead_(az.dlGapSec) : (az.dlRemSec !== null ? (az.dlRemSec >= 0 ? (fmtDuration_(az.dlRemSec) + ' to DL') : ('Late ' + fmtDuration_(Math.abs(az.dlRemSec)))) : 'No QC2')),
       qc2_dl_bucket: bDl,
-      qc2_dl_no_action_reason: dlNoActReason, qc2_dl_no_action_note: dlNoActNote, qc2_dl_no_action_at_vn: dlNoActAt,
-      qc2_dl_prev_bucket: dlPrevB, qc2_dl_prev_fmt: dlPrevFmt,
-      qc2_ctrl_done: ctrlDone,
-      qc2_ctrl_sec: az.effQc2Sec,
-      qc2_ctrl_fmt: bCtrl === 'no_action' ? 'No Action' : (az.effQc2Sec > 0 ? fmtDuration_(az.effQc2Sec) : '0s'),
-      qc2_active_sec: az.effActiveSec,
-      qc2_active_fmt: az.effActiveSec > 0 ? fmtDuration_(az.effActiveSec) : '0s',
-      qc2_wait_sec: az.effWaitSec,
-      qc2_wait_fmt: az.effWaitSec > 0 ? fmtDuration_(az.effWaitSec) : '0s',
-      qc2_sec_per_photo: az.secPerPhoto,
-      qc2_skipped_12s: az.isSkipped12s,
-      qc2_rounds_count: az.qc2Rounds.length,
-      qc2_rounds: isFlagged ? az.qc2Rounds : [],
       qc2_ctrl_bucket: bCtrl,
-      qc2_ctrl_no_action_reason: ctrlNoActReason, qc2_ctrl_no_action_note: ctrlNoActNote, qc2_ctrl_no_action_at_vn: ctrlNoActAt,
-      qc2_ctrl_prev_bucket: ctrlPrevB, qc2_ctrl_prev_fmt: ctrlPrevFmt,
       team_dev_bucket: bTeam,
-      team_dev_no_action_reason: teamNoActReason, team_dev_no_action_note: teamNoActNote, team_dev_no_action_at_vn: teamNoActAt,
-      team_dev_prev_bucket: teamPrevB, team_dev_prev_fmt: teamPrevFmt,
-      qs_dev_bucket: bQsDev,
-      qs_dev_no_action_reason: qsdNoActReason, qs_dev_no_action_note: qsdNoActNote, qs_dev_no_action_at_vn: qsdNoActAt,
-      qs_dev_prev_bucket: qsdPrevB, qs_dev_prev_fmt: qsdPrevFmt
-    });
+      qs_dev_bucket: bQsDev
+    };
+    if (subR.labels) scObj.labels = subR.labels;
+    if (az.cppVal !== null) scObj.cpp = az.cppVal;
+    if (az.isCppDev) scObj.is_cpp_dev = true;
+    if (az.photosTot > 0) scObj.photos_total = az.photosTot;
+    if (az.rejectTotal > 0) scObj.reject_count = az.rejectTotal;
+    if (az.crVn) scObj.created_vn = az.crVn;
+    if (bDl !== 'none') {
+      scObj.qc2_dl_done = dlDone;
+      scObj.qc2_dl_fmt = bDl === 'no_action' ? 'No Action' : (az.firstQc2Dt ? fmtSignedLead_(az.dlGapSec) : (az.dlRemSec !== null ? (az.dlRemSec >= 0 ? (fmtDuration_(az.dlRemSec) + ' to DL') : ('Late ' + fmtDuration_(Math.abs(az.dlRemSec)))) : 'No QC2'));
+      if (az.dlVn) scObj.deadline_vn = az.dlVn;
+      if (az.firstQc2Vn) scObj.first_qc2_vn = az.firstQc2Vn;
+      if (az.dlGapSec !== null) scObj.qc2_dl_gap_sec = az.dlGapSec;
+      if (!dlDone && az.dlRemSec !== null) {
+        scObj.qc2_dl_rem_sec = az.dlRemSec;
+        if (az.dlUtc) scObj.deadline_utc = az.dlUtc;
+      }
+    }
+    if (bCtrl !== 'none' || az.secPerPhoto !== null || az.isSkipped12s) {
+      if (bCtrl !== 'none') {
+        scObj.qc2_ctrl_done = ctrlDone;
+        scObj.qc2_ctrl_sec = az.effQc2Sec;
+        scObj.qc2_ctrl_fmt = bCtrl === 'no_action' ? 'No Action' : (az.effQc2Sec > 0 ? fmtDuration_(az.effQc2Sec) : '0s');
+        scObj.qc2_active_fmt = az.effActiveSec > 0 ? fmtDuration_(az.effActiveSec) : '0s';
+        scObj.qc2_wait_fmt = az.effWaitSec > 0 ? fmtDuration_(az.effWaitSec) : '0s';
+        scObj.qc2_rounds_count = az.qc2Rounds.length;
+        if (az.lastQc2Vn) scObj.last_qc2_vn = az.lastQc2Vn;
+        if (az.isInQc2Now) scObj.is_in_qc2_now = true;
+      }
+      if (az.secPerPhoto !== null) scObj.qc2_sec_per_photo = az.secPerPhoto;
+      if (az.isSkipped12s) scObj.qc2_skipped_12s = true;
+      if (isFlagged && az.qc2Rounds.length && bCtrl !== 'within') scObj.qc2_rounds = az.qc2Rounds;
+    }
+    if (dlNoActReason) { scObj.qc2_dl_no_action_reason = dlNoActReason; scObj.qc2_dl_no_action_note = dlNoActNote; scObj.qc2_dl_no_action_at_vn = dlNoActAt; scObj.qc2_dl_prev_bucket = dlPrevB; scObj.qc2_dl_prev_fmt = dlPrevFmt; }
+    if (ctrlNoActReason) { scObj.qc2_ctrl_no_action_reason = ctrlNoActReason; scObj.qc2_ctrl_no_action_note = ctrlNoActNote; scObj.qc2_ctrl_no_action_at_vn = ctrlNoActAt; scObj.qc2_ctrl_prev_bucket = ctrlPrevB; scObj.qc2_ctrl_prev_fmt = ctrlPrevFmt; }
+    if (teamNoActReason) { scObj.team_dev_no_action_reason = teamNoActReason; scObj.team_dev_no_action_note = teamNoActNote; scObj.team_dev_no_action_at_vn = teamNoActAt; scObj.team_dev_prev_bucket = teamPrevB; scObj.team_dev_prev_fmt = teamPrevFmt; }
+    if (qsdNoActReason) { scObj.qs_dev_no_action_reason = qsdNoActReason; scObj.qs_dev_no_action_note = qsdNoActNote; scObj.qs_dev_no_action_at_vn = qsdNoActAt; scObj.qs_dev_prev_bucket = qsdPrevB; scObj.qs_dev_prev_fmt = qsdPrevFmt; }
+    subtaskCases.push(scObj);
   }
 
   // Main Task Deviation Cards (08 Client Deviation, 09 Deviation Labels) — VN created date
@@ -3899,31 +3896,28 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     }
 
     var mFlag = (bCli === 'over' || bCli === 'warning' || bCli === 'no_action' || bLbl === 'over' || bLbl === 'warning' || bLbl === 'no_action');
-    mainCases.push({
+    var mcObj = {
       case_id: m2.key,
       task_id: m2.key,
-      subtask_id: linkSubKeys[0] || '—',
-      jira_url: cfg.baseUrl + '/browse/' + m2.key,
-      subtask_url: linkSubKeys[0] ? (cfg.baseUrl + '/browse/' + linkSubKeys[0]) : '',
-      summary: mFlag ? String(m2.summary || '').slice(0, 140) : String(m2.summary || '').slice(0, 75),
+      summary: mFlag ? String(m2.summary || '').slice(0, 120) : String(m2.summary || '').slice(0, 48),
       status: m2.status || '',
       client_tag: clientNm,
       assessment_points: m2.assessment_points || 'Unassessed',
-      labels: m2.labels || '',
-      labels_arr: rawLbls,
-      is_deviation: isDevM,
-      team: linkedTeam,
-      operator: linkedOp,
-      quality_controller: linkedQs,
       created_date_vn: mCrDate,
-      created_vn: mCrVn,
       client_dev_bucket: bCli,
-      client_dev_no_action_reason: cliNoActReason, client_dev_no_action_note: cliNoActNote, client_dev_no_action_at_vn: cliNoActAt,
-      client_dev_prev_bucket: cliPrevB, client_dev_prev_fmt: cliPrevFmt,
-      label_dev_bucket: bLbl,
-      label_dev_no_action_reason: lblNoActReason, label_dev_no_action_note: lblNoActNote, label_dev_no_action_at_vn: lblNoActAt,
-      label_dev_prev_bucket: lblPrevB, label_dev_prev_fmt: lblPrevFmt
-    });
+      label_dev_bucket: bLbl
+    };
+    if (linkSubKeys[0]) mcObj.subtask_id = linkSubKeys[0];
+    if (m2.labels) mcObj.labels = m2.labels;
+    if (rawLbls.length) mcObj.labels_arr = rawLbls;
+    if (isDevM) mcObj.is_deviation = true;
+    if (linkedTeam) mcObj.team = linkedTeam;
+    if (linkedOp) mcObj.operator = linkedOp;
+    if (linkedQs) mcObj.quality_controller = linkedQs;
+    if (mCrVn) mcObj.created_vn = mCrVn;
+    if (cliNoActReason) { mcObj.client_dev_no_action_reason = cliNoActReason; mcObj.client_dev_no_action_note = cliNoActNote; mcObj.client_dev_no_action_at_vn = cliNoActAt; mcObj.client_dev_prev_bucket = cliPrevB; mcObj.client_dev_prev_fmt = cliPrevFmt; }
+    if (lblNoActReason) { mcObj.label_dev_no_action_reason = lblNoActReason; mcObj.label_dev_no_action_note = lblNoActNote; mcObj.label_dev_no_action_at_vn = lblNoActAt; mcObj.label_dev_prev_bucket = lblPrevB; mcObj.label_dev_prev_fmt = lblPrevFmt; }
+    mainCases.push(mcObj);
   }
 
   // Aggregate Cards (01-09)
