@@ -1575,7 +1575,7 @@ function renderDetailsBreakdown(card) {
       badgeTxt = `${r.label} (${r.dev})`;
       cls = r.dev > 0 ? 'is-bad' : '';
     }
-    return `<button class="bd-pill ${cls} ${isAct ? 'active' : ''}" type="button" onclick="STATE.breakdownFilter=(STATE.breakdownFilter===${JSON.stringify(r.key)}?'all':${JSON.stringify(r.key)}); renderDetails();">${esc(badgeTxt)}</button>`;
+    return `<button class="bd-pill ${cls} ${isAct ? 'active' : ''}" type="button" data-bd="${esc(r.key)}" onclick="STATE.breakdownFilter=(STATE.breakdownFilter===this.dataset.bd?'all':this.dataset.bd); renderDetails();">${esc(badgeTxt)}</button>`;
   }).join('');
 
   box.style.display = 'flex';

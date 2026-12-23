@@ -717,7 +717,7 @@ body::after {
   color: var(--text);
   line-height: 1.08;
   white-space: nowrap;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
 }
 .mc-avg-sub {
@@ -726,7 +726,11 @@ body::after {
   font-weight: 800;
   color: var(--muted);
   white-space: nowrap;
-  flex-shrink: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Sample 9 Right Block Bottom: 4 Tactile PBT Mechanical Keycaps (Thick 3D Color-Coded Bottom Edge) */
