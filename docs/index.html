@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="only light">
   <link rel="icon" href="data:,">
   <title>Operations Andon Board — Bright Caro Paper-Matte</title>
-  <link rel="stylesheet" href="styles.css?v=20261222-cloud31">
+  <link rel="stylesheet" href="styles.css?v=20261223-cloud32">
 </head>
 <body>
   <!-- Sticky Top Command Bar (Flat Paper-Matte) -->
@@ -115,9 +115,11 @@
         <div class="bucket-pills" id="bucketPills"></div>
         <div class="search-box">
           <span class="search-ico">🔍</span>
-          <input type="text" id="detailSearch" placeholder="Search task, subtask, client, comment, QS..." oninput="renderDetailsList()">
+          <input type="text" id="detailSearch" placeholder="Search task, subtask, team, operator, QS, label..." oninput="renderDetailsList()">
         </div>
       </div>
+
+      <div class="details-breakdown" id="detailsBreakdown" style="display:none;"></div>
 
       <div class="details-cards-stack" id="casesGrid"></div>
 
@@ -176,7 +178,7 @@
   <!-- RIGHT-CLICK CONTEXT MENU (Universal "No Action" across all SLA details views) -->
   <div class="case-ctx-menu" id="caseCtxMenu" style="display:none;" role="menu" aria-label="Case actions"></div>
 
-  <script src="config.js?v=20261222-cloud31"></script>
-  <script src="app.js?v=20261222-cloud31"></script>
+  <script src="config.js?v=20261223-cloud32"></script>
+  <script src="app.js?v=20261223-cloud32"></script>
 </body>
 </html>

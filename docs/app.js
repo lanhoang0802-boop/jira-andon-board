@@ -19,7 +19,8 @@ const STATE = {
   customEnd: '',
   view: 'overview',      // overview | details
   activeMetric: 'client_reply',
-  activeBucket: 'all',   // all | over | within | ongoing
+  activeBucket: 'all',   // all | over | warning | within | ongoing | no_action
+  breakdownFilter: 'all',
   expandedCases: new Set(), // Details rows are COLLAPSED by default for single-line high-density overview
   peekCardId: null,         // Card currently expanded via 3-second hold peek
   focusCaseKey: null,       // Direct deep-link target (e.g. IPG-70100 or IN-523930)
@@ -30,6 +31,36 @@ const STATE = {
   fetchedAtMs: Date.now(),
   loading: false,
 };
+
+const METRIC_CFG = {
+  client_reply:   { dataset: 'cases',         bKey: 'reply_bucket',      fKey: 'reply_fmt',        rKey: 'reply_no_action_reason',    nKey: 'reply_no_action_note',    aKey: 'reply_no_action_at_vn',    pbKey: 'reply_prev_bucket',      pfKey: 'reply_prev_fmt',      origKey: '_orig_reply',      label: 'Client Reply SLA',       preferSubtask: false },
+  qs_assessment:  { dataset: 'cases',         bKey: 'qs_bucket',         fKey: 'qs_fmt',           rKey: 'qs_no_action_reason',       nKey: 'qs_no_action_note',       aKey: 'qs_no_action_at_vn',       pbKey: 'qs_prev_bucket',         pfKey: 'qs_prev_fmt',         origKey: '_orig_qs',         label: 'QS Assessment SLA',      preferSubtask: false },
+  fixing_speed:   { dataset: 'cases',         bKey: 'fix_bucket',        fKey: 'fix_speed_fmt',    rKey: 'fix_no_action_reason',      nKey: 'fix_no_action_note',      aKey: 'fix_no_action_at_vn',      pbKey: 'fix_prev_bucket',        pfKey: 'fix_prev_fmt',        origKey: '_orig_fix',        label: 'Fixing Speed SLA',       preferSubtask: true },
+  qc2_handover:   { dataset: 'subtask_cases', bKey: 'qc2_dl_bucket',     fKey: 'qc2_dl_fmt',       rKey: 'qc2_dl_no_action_reason',   nKey: 'qc2_dl_no_action_note',   aKey: 'qc2_dl_no_action_at_vn',   pbKey: 'qc2_dl_prev_bucket',     pfKey: 'qc2_dl_prev_fmt',     origKey: '_orig_qc2_dl',     label: 'QC2 Handover SOP',       preferSubtask: true },
+  qc2_controller: { dataset: 'subtask_cases', bKey: 'qc2_ctrl_bucket',   fKey: 'qc2_ctrl_fmt',     rKey: 'qc2_ctrl_no_action_reason', nKey: 'qc2_ctrl_no_action_note', aKey: 'qc2_ctrl_no_action_at_vn', pbKey: 'qc2_ctrl_prev_bucket',   pfKey: 'qc2_ctrl_prev_fmt',   origKey: '_orig_qc2_ctrl',   label: 'Quality Controller SOP', preferSubtask: true },
+  team_dev:       { dataset: 'subtask_cases', bKey: 'team_dev_bucket',   fKey: 'team_dev_prev_fmt',rKey: 'team_dev_no_action_reason', nKey: 'team_dev_no_action_note', aKey: 'team_dev_no_action_at_vn', pbKey: 'team_dev_prev_bucket',   pfKey: 'team_dev_prev_fmt',   origKey: '_orig_team_dev',   label: 'Team Deviation',         preferSubtask: true },
+  qs_dev:         { dataset: 'subtask_cases', bKey: 'qs_dev_bucket',     fKey: 'qs_dev_prev_fmt',  rKey: 'qs_dev_no_action_reason',   nKey: 'qs_dev_no_action_note',   aKey: 'qs_dev_no_action_at_vn',   pbKey: 'qs_dev_prev_bucket',     pfKey: 'qs_dev_prev_fmt',     origKey: '_orig_qs_dev',     label: 'QS Deviation',           preferSubtask: true },
+  client_dev:     { dataset: 'main_cases',    bKey: 'client_dev_bucket', fKey: 'client_dev_prev_fmt',rKey:'client_dev_no_action_reason',nKey:'client_dev_no_action_note',aKey:'client_dev_no_action_at_vn',pbKey:'client_dev_prev_bucket', pfKey:'client_dev_prev_fmt', origKey: '_orig_client_dev', label: 'Client Deviation',       preferSubtask: false },
+  dev_labels:     { dataset: 'main_cases',    bKey: 'label_dev_bucket',  fKey: 'label_dev_prev_fmt',rKey: 'label_dev_no_action_reason',nKey:'label_dev_no_action_note',aKey: 'label_dev_no_action_at_vn',pbKey:'label_dev_prev_bucket',  pfKey: 'label_dev_prev_fmt',  origKey: '_orig_label_dev',  label: 'Deviation Labels',       preferSubtask: false },
+};
+
+function getMetricDataset(metricId) {
+  const cfg = METRIC_CFG[metricId || STATE.activeMetric];
+  const dsKey = cfg ? cfg.dataset : 'cases';
+  return (STATE.payload && Array.isArray(STATE.payload[dsKey])) ? STATE.payload[dsKey] : [];
+}
+
+function findCaseById(caseId, metricId = null) {
+  if (metricId) {
+    const mHit = getMetricDataset(metricId).find(x => x.case_id === caseId);
+    if (mHit) return mHit;
+  }
+  const p = STATE.payload || {};
+  return (p.cases || []).find(x => x.case_id === caseId)
+      || (p.subtask_cases || []).find(x => x.case_id === caseId)
+      || (p.main_cases || []).find(x => x.case_id === caseId)
+      || null;
+}
 
 // ---------------------------------------------------------------------------
 // Formatting Helpers
@@ -77,7 +108,13 @@ function liveCaseSeconds(c) {
   if (isFixLive && fixSec != null && c.total_output > 0) {
     fixSpeedSec = fixSec / c.total_output;
   }
-  return { replySec, qsSec, fixSec, fixSpeedSec };
+  const qc2CtrlSec = (c.is_in_qc2_now && c.qc2_ctrl_sec != null && c.qc2_ctrl_bucket !== 'no_action')
+    ? c.qc2_ctrl_sec + dt
+    : c.qc2_ctrl_sec;
+  const qc2DlRemSec = (!c.qc2_dl_done && c.qc2_dl_rem_sec != null && c.qc2_dl_bucket !== 'no_action')
+    ? c.qc2_dl_rem_sec - dt
+    : c.qc2_dl_rem_sec;
+  return { replySec, qsSec, fixSec, fixSpeedSec, qc2CtrlSec, qc2DlRemSec };
 }
 
 /**
@@ -617,10 +654,59 @@ function exportCsv() {
     return;
   }
   const isFilteredDetails = STATE.view === 'details';
+  const metric = STATE.activeMetric;
+  const isNewMetric = isFilteredDetails && ['qc2_handover', 'qc2_controller', 'team_dev', 'qs_dev', 'client_dev', 'dev_labels'].includes(metric);
   const cases = isFilteredDetails ? getFilteredCases() : (STATE.payload?.cases || []);
   if (!cases.length) {
     showNotice('No cases in current view to export.', 'info');
     setTimeout(() => hideNotice(), 2500);
+    return;
+  }
+
+  const csvEsc = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const basePageUrl = `${window.location.origin}${window.location.pathname}`;
+  const periodInfo = STATE.payload?.period || {};
+
+  if (isNewMetric) {
+    const isMainM = (metric === 'client_dev' || metric === 'dev_labels');
+    const headers = isMainM
+      ? ['#', 'Created (VN)', 'Task ID', 'Linked Subtask', 'Client', 'Status', 'Assessment Points', 'Labels', 'Team', 'Operator', 'Quality Controller', 'Bucket', 'No Action Archive Info', 'Main Jira URL', 'Andon Direct Link']
+      : ['#', 'Created (VN)', 'Sub-task ID', 'Task ID', 'Team', 'Operator', 'Quality Controller', 'Client', 'Status', 'Deadline (VN)', 'First QC2 (VN)', 'Handover Gap', 'QC2 Total', 'QC2 Active', 'QC2 Wait', 'Photos', 'Sec/Photo', 'Skipped <12s', 'CPP', 'Rejects', 'Labels', 'Bucket', 'No Action Archive Info', 'Sub-task Jira URL', 'Andon Direct Link'];
+    const lines = [headers.map(csvEsc).join(',')];
+    cases.forEach((c, idx) => {
+      const b = getMetricBucketForCase(c, metric);
+      const cfg = METRIC_CFG[metric];
+      const noActInfo = b === 'no_action' ? `${c[cfg.rKey] || 'manual'}${c[cfg.nKey] ? ' (' + c[cfg.nKey] + ')' : ''}` : '';
+      const deepHash = buildDeepLinkHash({ view: 'details', metric, bucket: STATE.activeBucket, focusKey: c.case_id || c.task_id });
+      if (isMainM) {
+        lines.push([
+          idx + 1, c.created_vn || c.created_date_vn || '', c.task_id || '', c.subtask_id && c.subtask_id !== '—' ? c.subtask_id : '',
+          c.client_tag || '', c.status || '', c.assessment_points || '', c.labels || '',
+          c.team || '', c.operator || '', c.quality_controller || '', b, cleanTextForCsv(noActInfo),
+          c.jira_url || '', `${basePageUrl}${deepHash}`
+        ].map(csvEsc).join(','));
+      } else {
+        lines.push([
+          idx + 1, c.created_vn || c.created_date_vn || '', c.subtask_id || '', c.task_id || '',
+          c.team || '', c.operator || '', c.quality_controller || '', c.client_tag || '', c.status || '',
+          c.deadline_vn || '', c.first_qc2_vn || '', c.qc2_dl_fmt || '', c.qc2_ctrl_fmt || '',
+          c.qc2_active_fmt || '', c.qc2_wait_fmt || '', c.photos_total ?? '',
+          c.qc2_sec_per_photo != null ? c.qc2_sec_per_photo : '', c.qc2_skipped_12s ? 'YES' : '',
+          c.cpp != null ? c.cpp : '', c.reject_count ?? 0, c.labels || '', b, cleanTextForCsv(noActInfo),
+          c.subtask_url || c.jira_url || '', `${basePageUrl}${deepHash}`
+        ].map(csvEsc).join(','));
+      }
+    });
+    const datePart = (periodInfo.start && periodInfo.end && periodInfo.start !== periodInfo.end) ? `${periodInfo.start}_to_${periodInfo.end}` : (periodInfo.start || vnTodayStr());
+    const fileName = `andon_${metric}_${STATE.activeBucket}_${datePart}.csv`;
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = fileName;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showNotice(`✓ Exported ${cases.length} case${cases.length === 1 ? '' : 's'} -> ${fileName}`, 'ok');
+    setTimeout(() => hideNotice(), 3200);
     return;
   }
 
@@ -922,10 +1008,11 @@ function applyRouteFromHash(isInitial = false) {
   document.querySelectorAll('.p-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === r.mode));
   updateTopbarHeightVar();
 
-  if (r.metric && ['client_reply', 'qs_assessment', 'fixing_speed'].includes(r.metric)) {
+  if (r.metric && METRIC_CFG[r.metric]) {
     STATE.view = 'details';
     STATE.activeMetric = r.metric;
     STATE.activeBucket = normNoActionBucket(r.bucket || 'all');
+    STATE.breakdownFilter = 'all';
     STATE.focusCaseKey = r.focusKey || null;
     STATE.pendingScrollKey = r.focusKey || null;
     document.getElementById('viewOverview').style.display = 'none';
@@ -944,7 +1031,7 @@ function applyRouteFromHash(isInitial = false) {
 function applyPendingDeepLinkScroll() {
   const key = STATE.pendingScrollKey;
   if (!key || !STATE.payload) return;
-  const cases = STATE.payload.cases || [];
+  const cases = getMetricDataset(STATE.activeMetric);
   const kLow = key.toLowerCase();
   const match = cases.find(c =>
     String(c.case_id || '').toLowerCase() === kLow ||
@@ -996,17 +1083,19 @@ function copyCaseLink(ev, caseId, displayKey) {
 function showOverview() {
   STATE.view = 'overview';
   STATE.focusCaseKey = null;
+  STATE.breakdownFilter = 'all';
   document.getElementById('viewOverview').style.display = 'block';
   document.getElementById('viewDetails').style.display = 'none';
   updateTopbarDetailsSwap();
   syncUrlHash(true);
 }
 
-function openMetricDetails(metricId, bucket = 'all') {
+function openMetricDetails(metricId, bucket = 'all', breakdownKey = 'all') {
   closeCardPeek();
   STATE.view = 'details';
   STATE.activeMetric = metricId;
   STATE.activeBucket = bucket;
+  STATE.breakdownFilter = breakdownKey || 'all';
   STATE.focusCaseKey = null;
   STATE.expandedCases.clear(); // Always open Details in clean Collapse All single-line overview
   document.getElementById('viewOverview').style.display = 'none';
@@ -1100,129 +1189,160 @@ function renderHeader() {
   }
 }
 
+function buildSingleOverviewCardHtml(card, idx) {
+  const isDev = card.group === 'deviation';
+  const healthPct = isDev ? Math.max(0, Math.min(100, Number(card.health_score ?? 100))) : Math.max(0, Math.min(100, Number(card.compliance_pct ?? 100)));
+  const col = pctToGradientColor(healthPct);
+  const isAlarm = isDev ? (Number(card.dev_pct || 0) > 3.0) : (healthPct < 80);
+  const isWarnCard = isDev ? (Number(card.dev_pct || 0) > 1.75 && Number(card.dev_pct || 0) <= 3.0) : (healthPct >= 80 && healthPct < 90);
+  const slotNum = String(idx + 1).padStart(2, '0');
+
+  let fxStyle = '';
+  if (isAlarm) {
+    const sev = Math.max(0, Math.min(1, (80 - healthPct) / 60));
+    const dur = (2.3 - sev * 1.88).toFixed(2);
+    const deg = (0.7 + sev * 1.9).toFixed(2);
+    const px  = (0.5 + sev * 1.7).toFixed(2);
+    const glowDur = (1.45 - sev * 0.83).toFixed(2);
+    const glowBlur = Math.round(18 + sev * 10);
+    const glowSpread = Math.round(4 + sev * 5);
+    fxStyle = `--wig-dur:${dur}s;--wig-deg:${deg}deg;--wig-x:${px}px;--glow-dur:${glowDur}s;--glow-blur:${glowBlur}px;--glow-spread:${glowSpread}px;`;
+  } else if (isWarnCard) {
+    const wSev = Math.max(0, Math.min(1, (90 - healthPct) / 10));
+    const glowDur = (2.6 - wSev * 0.75).toFixed(2);
+    fxStyle = `--glow-dur:${glowDur}s;`;
+  }
+
+  const cardStyle = `--c-matte:${col.main};--c-border:${col.border};--c-paper-tint:${col.paperTint};--c-fg:${col.fg};${fxStyle}`;
+  const stateCls = `${isAlarm ? 'is-alarm' : (isWarnCard ? 'is-warn-card' : '')} ${isDev ? 'is-dev-card' : ''}`.trim();
+
+  const warnCount = card.warning_count ?? 0;
+  const compactSq = s => String(s || '').replace(/\s*([<>≤≥])\s*/g, '$1').trim();
+  const shortTarget = String(card.target_label || '')
+    .replace(/\s*min\s*\/\s*out/i, 'm/o')
+    .replace(/\s*min\b/i, 'm')
+    .replace(/\s*before\s*DL/i, ' pre-DL')
+    .replace(/\s+/g, ' ').trim();
+  const shortSub = String(card.subtitle || '')
+    .replace(/^Avg of\s+/i, '')
+    .replace(/\s+comments$/i, '')
+    .replace(/\s+assessment tables$/i, '')
+    .replace(/^Avg per output\s*\(([^)]+)\)/i, '$1')
+    .replace(/\s+subtasks$/i, '')
+    .trim();
+  const isPeekLocked = STATE.peekCardId === card.id;
+  const peekCls = isPeekLocked ? 'is-peek-full is-peek-locked' : '';
+  const mainPctDisplay = isDev ? `${Number(card.dev_pct || 0).toFixed(1)}%` : `${healthPct}%`;
+  const mainPctTip = isDev ? `Deviation rate: ${card.dev_pct}% (Target ≤ 1.75%)` : `On-time SLA rate: ${healthPct}%`;
+  const wipSqLabel = isDev ? 'Open' : 'WIP';
+  const warnSqLabel = (card.id === 'qs_dev') ? 'Skip' : 'Risk';
+
+  return `
+    <article class="metric-card ${col.fgClass} ${stateCls} ${peekCls}" data-card-id="${esc(card.id)}" style="${cardStyle}" oncontextmenu="return false;">
+      <button class="mc-peek-close" type="button" title="Collapse full preview" onclick="event.stopPropagation(); closeCardPeek();">✕</button>
+      <div class="kc-left">
+        <h2 class="mc-title"><span class="mc-slot">${slotNum}</span> ${esc(card.title)}</h2>
+        <div class="kc-pct-row">
+          <span class="mc-pct-val" title="${esc(mainPctTip)}">${esc(mainPctDisplay)}</span>
+          <span class="mc-target" title="Target ${esc(card.target_label)}">${esc(shortTarget)}</span>
+        </div>
+      </div>
+
+      <div class="kc-right">
+        <div class="kc-avg-row">
+          <div class="mc-avg-val" title="${esc(card.subtitle)}">${esc(card.avg_fmt)}</div>
+          <div class="mc-avg-sub" title="${esc(card.subtitle)}">${esc(shortSub)}</div>
+        </div>
+
+        <div class="tri-tray" title="Click any keycap to filter Details view">
+          <div class="tri-sq sq-over ${card.over_count === 0 ? 'is-zero' : ''}"
+               title="${esc(card.over_label)}: ${card.over_count} case${card.over_count === 1 ? '' : 's'}"
+               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'over')">
+            <b>${card.over_count}</b>
+            <span class="sq-lbl">${esc(compactSq(card.over_label))}</span>
+          </div>
+          <div class="tri-sq sq-warn ${warnCount > 0 ? 'has-active' : 'is-zero'}"
+               title="${esc(card.warning_label || 'At Risk')}: ${warnCount} case${warnCount === 1 ? '' : 's'}"
+               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'warning')">
+            <b>${warnCount}</b>
+            <span class="sq-lbl">${esc(warnSqLabel)}</span>
+          </div>
+          <div class="tri-sq sq-ok ${card.within_count === 0 ? 'is-zero' : ''}"
+               title="${esc(card.within_label)}: ${card.within_count} case${card.within_count === 1 ? '' : 's'}"
+               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'within')">
+            <b>${card.within_count}</b>
+            <span class="sq-lbl">${esc(compactSq(card.within_label))}</span>
+          </div>
+          <div class="tri-sq sq-wip ${card.ongoing_count === 0 ? 'is-zero' : ''}"
+               title="${esc(card.ongoing_label)}: ${card.ongoing_count} case${card.ongoing_count === 1 ? '' : 's'}"
+               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'ongoing')">
+            <b>${card.ongoing_count}</b>
+            <span class="sq-lbl">${esc(wipSqLabel)}</span>
+          </div>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
 function renderOverviewCards() {
   const cards = STATE.payload?.cards || [];
   const grid = document.getElementById('cardsGrid');
+  const sopCards = cards.filter(c => c.group !== 'deviation');
+  const devCards = cards.filter(c => c.group === 'deviation');
 
-  const cardsHtml = cards.map((card, idx) => {
-    const pct = Math.max(0, Math.min(100, Number(card.compliance_pct ?? 100)));
-    const col = pctToGradientColor(pct);
-    const isAlarm = pct < 80;
-    const isWarnCard = pct >= 80 && pct < 90;
-    const slotNum = String(idx + 1).padStart(2, '0');
-
-    // Red (<80%): fast wide glow pulse + severity wiggle | Yellow (80-89%): slower tighter amber glow pulse
-    let fxStyle = '';
-    if (isAlarm) {
-      const sev = Math.max(0, Math.min(1, (80 - pct) / 60));
-      const dur = (2.3 - sev * 1.88).toFixed(2);
-      const deg = (0.7 + sev * 1.9).toFixed(2);
-      const px  = (0.5 + sev * 1.7).toFixed(2);
-      const glowDur = (1.45 - sev * 0.83).toFixed(2);          // 1.45s down to 0.62s (fast)
-      const glowBlur = Math.round(18 + sev * 10);              // 18px to 28px (wide)
-      const glowSpread = Math.round(4 + sev * 5);              // 4px to 9px (wide)
-      fxStyle = `--wig-dur:${dur}s;--wig-deg:${deg}deg;--wig-x:${px}px;--glow-dur:${glowDur}s;--glow-blur:${glowBlur}px;--glow-spread:${glowSpread}px;`;
-    } else if (isWarnCard) {
-      const wSev = Math.max(0, Math.min(1, (90 - pct) / 10));
-      const glowDur = (2.6 - wSev * 0.75).toFixed(2);          // 2.60s down to 1.85s (slower than Red)
-      fxStyle = `--glow-dur:${glowDur}s;`;
-    }
-
-    const cardStyle = `--c-matte:${col.main};--c-border:${col.border};--c-paper-tint:${col.paperTint};--c-fg:${col.fg};${fxStyle}`;
-    const stateCls = isAlarm ? 'is-alarm' : (isWarnCard ? 'is-warn-card' : '');
-
-    const warnCount = card.warning_count ?? 0;
-    const compactSq = s => String(s || '').replace(/\s*([<>≤≥])\s*/g, '$1').trim();
-    const shortTarget = String(card.target_label || '')
-      .replace(/\s*min\s*\/\s*out/i, 'm/o')
-      .replace(/\s*min\b/i, 'm')
-      .replace(/\s+/g, '');
-    const shortSub = String(card.subtitle || '')
-      .replace(/^Avg of\s+/i, '')
-      .replace(/\s+comments$/i, '')
-      .replace(/\s+assessment tables$/i, '')
-      .replace(/^Avg per output\s*\(([^)]+)\)/i, '$1')
-      .replace(/\s+subtasks$/i, '')
-      .trim();
-    const isPeekLocked = STATE.peekCardId === card.id;
-    const peekCls = isPeekLocked ? 'is-peek-full is-peek-locked' : '';
-
-    return `
-      <article class="metric-card ${col.fgClass} ${stateCls} ${peekCls}" data-card-id="${esc(card.id)}" style="${cardStyle}" oncontextmenu="return false;">
-        <button class="mc-peek-close" type="button" title="Collapse full preview" onclick="event.stopPropagation(); closeCardPeek();">✕</button>
-        <div class="kc-left">
-          <h2 class="mc-title"><span class="mc-slot">${slotNum}</span> ${esc(card.title)}</h2>
-          <div class="kc-pct-row">
-            <span class="mc-pct-val" title="On-time SLA rate: ${pct}%">${pct}%</span>
-            <span class="mc-target" title="Target ${esc(card.target_label)}">${esc(shortTarget)}</span>
-          </div>
+  if (devCards.length > 0) {
+    grid.classList.add('has-sections');
+    grid.innerHTML = `
+      <div class="andon-sec-group">
+        <div class="andon-sec-head">
+          <span>⏱️ Workflow &amp; Speed SOPs (Vietnam Time)</span>
+          <span class="andon-sec-sub">Target: &lt;30m Reply · &lt;10m QS · &lt;7m/o Fix · ≥30m pre-DL QC2 · &lt;30m Finish QC</span>
         </div>
-
-        <div class="kc-right">
-          <div class="kc-avg-row">
-            <div class="mc-avg-val" title="${esc(card.subtitle)}">${esc(card.avg_fmt)}</div>
-            <div class="mc-avg-sub" title="${esc(card.subtitle)}">${esc(shortSub)}</div>
-          </div>
-
-          <div class="tri-tray" title="Click any keycap: Red = Over SLA · Yellow = At Risk · Green = On-Time · Blue = On-Going">
-            <div class="tri-sq sq-over ${card.over_count === 0 ? 'is-zero' : ''}"
-                 title="${esc(card.over_label)} (Finished > SLA): ${card.over_count} case${card.over_count === 1 ? '' : 's'}"
-                 onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'over')">
-              <b>${card.over_count}</b>
-              <span class="sq-lbl">${esc(compactSq(card.over_label))}</span>
-            </div>
-            <div class="tri-sq sq-warn ${warnCount > 0 ? 'has-active' : 'is-zero'}"
-                 title="${esc(card.warning_label || 'At Risk')} (In-Progress — Act Now!): ${warnCount} case${warnCount === 1 ? '' : 's'}"
-                 onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'warning')">
-              <b>${warnCount}</b>
-              <span class="sq-lbl">Risk</span>
-            </div>
-            <div class="tri-sq sq-ok ${card.within_count === 0 ? 'is-zero' : ''}"
-                 title="${esc(card.within_label)} (Finished ≤ SLA): ${card.within_count} case${card.within_count === 1 ? '' : 's'}"
-                 onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'within')">
-              <b>${card.within_count}</b>
-              <span class="sq-lbl">${esc(compactSq(card.within_label))}</span>
-            </div>
-            <div class="tri-sq sq-wip ${card.ongoing_count === 0 ? 'is-zero' : ''}"
-                 title="${esc(card.ongoing_label)} (In-Progress Safe): ${card.ongoing_count} case${card.ongoing_count === 1 ? '' : 's'}"
-                 onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'ongoing')">
-              <b>${card.ongoing_count}</b>
-              <span class="sq-lbl">WIP</span>
-            </div>
-          </div>
+        <div class="cards-grid cards-grid-5">
+          ${sopCards.map((c, i) => buildSingleOverviewCardHtml(c, i)).join('')}
         </div>
-      </article>
+      </div>
+      <div class="andon-sec-group">
+        <div class="andon-sec-head">
+          <span>🛡️ Quality &amp; Deviation Gates (AI56 Target ≤ 1.75% · Vietnam Time)</span>
+          <span class="andon-sec-sub">Green ≤ 1.75% · Yellow 1.76–3.00% · Red &gt; 3.00% · Click any card for Breakdown</span>
+        </div>
+        <div class="cards-grid cards-grid-4">
+          ${devCards.map((c, i) => buildSingleOverviewCardHtml(c, sopCards.length + i)).join('')}
+        </div>
+      </div>
     `;
-  }).join('');
+  } else {
+    grid.classList.remove('has-sections');
+    const cardsHtml = cards.map((c, i) => buildSingleOverviewCardHtml(c, i)).join('');
+    const standbyHtml = cards.length === 3
+      ? `
+        <article class="metric-card is-standby" title="Reserved slot for the next KPI you decide to track">
+          <div class="kc-left">
+            <h2 class="mc-title"><span class="mc-slot">04</span> Next KPI Slot</h2>
+            <div class="kc-pct-row">
+              <span class="mc-pct-val">—</span>
+              <span class="mc-target">Standby</span>
+            </div>
+          </div>
+          <div class="kc-right">
+            <div class="kc-avg-row">
+              <div class="mc-avg-val">—</div>
+              <div class="mc-avg-sub">Ready</div>
+            </div>
+            <div class="tri-tray is-standby-tray">
+              <div class="tri-sq is-off-sq"><b>—</b></div>
+              <div class="tri-sq is-off-sq"><b>—</b></div>
+              <div class="tri-sq is-off-sq"><b>—</b></div>
+              <div class="tri-sq is-off-sq"><b>—</b></div>
+            </div>
+          </div>
+        </article>`
+      : '';
+    grid.innerHTML = cardsHtml + standbyHtml;
+  }
 
-  // Keep a clean balanced 4-card row while we have 3 active metrics; auto-replaces when 4th metric is added
-  const standbyHtml = cards.length === 3
-    ? `
-      <article class="metric-card is-standby" title="Reserved slot for the next KPI you decide to track">
-        <div class="kc-left">
-          <h2 class="mc-title"><span class="mc-slot">04</span> Next KPI Slot</h2>
-          <div class="kc-pct-row">
-            <span class="mc-pct-val">—</span>
-            <span class="mc-target">Standby</span>
-          </div>
-        </div>
-        <div class="kc-right">
-          <div class="kc-avg-row">
-            <div class="mc-avg-val">—</div>
-            <div class="mc-avg-sub">Ready</div>
-          </div>
-          <div class="tri-tray is-standby-tray">
-            <div class="tri-sq is-off-sq"><b>—</b></div>
-            <div class="tri-sq is-off-sq"><b>—</b></div>
-            <div class="tri-sq is-off-sq"><b>—</b></div>
-            <div class="tri-sq is-off-sq"><b>—</b></div>
-          </div>
-        </div>
-      </article>
-    `
-    : '';
-
-  grid.innerHTML = cardsHtml + standbyHtml;
   bindOverviewCardPeekHandlers();
   requestAnimationFrame(fitOverviewAvgTexts);
 }
@@ -1403,10 +1523,8 @@ function bindOverviewCardPeekHandlers() {
 // Rendering: Details Interface
 // ---------------------------------------------------------------------------
 function getMetricBucketForCase(c, metricId) {
-  if (metricId === 'client_reply') return normNoActionBucket(c.reply_bucket);
-  if (metricId === 'qs_assessment') return normNoActionBucket(c.qs_bucket);
-  if (metricId === 'fixing_speed') return normNoActionBucket(c.fix_bucket);
-  return 'none';
+  const cfg = METRIC_CFG[metricId];
+  return cfg ? normNoActionBucket(c[cfg.bKey]) : 'none';
 }
 
 function getCardNoActionCount(card) {
@@ -1417,30 +1535,78 @@ function getCardNoActionCount(card) {
   return 0;
 }
 
+function renderDetailsBreakdown(card) {
+  const box = document.getElementById('detailsBreakdown');
+  if (!box) return;
+  const rows = Array.isArray(card.breakdown) ? card.breakdown : [];
+  if (!rows.length) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  const bdType = card.breakdown_type || 'group';
+  const titleMap = { team: 'Teams (VN):', qs: 'Quality Controllers (VN):', client: 'Clients (VN):', label: 'Deviation Labels (VN):' };
+  const topRows = rows.slice(0, 24);
+  const pillsHtml = topRows.map(r => {
+    const isAct = STATE.breakdownFilter === r.key;
+    let badgeTxt = '';
+    let cls = '';
+    if (bdType === 'team' && card.group === 'deviation') {
+      badgeTxt = `${r.label} ${r.dev}/${r.total} (${r.rate}%)`;
+      cls = r.rate > 3.0 ? 'is-bad' : (r.rate > 1.75 ? 'is-warn' : '');
+    } else if (bdType === 'qs' && card.group === 'deviation') {
+      badgeTxt = `${r.label} (${r.team || '?'}) · ${r.dev}/${r.total} (${r.rate}%)${r.skipped ? ' · ' + r.skipped + ' skip' : ''}`;
+      cls = r.rate > 3.0 ? 'is-bad' : (r.rate > 1.75 || r.skipped > 0 ? 'is-warn' : '');
+    } else if (card.id === 'qc2_handover') {
+      badgeTxt = `${r.label} · ${r.bad} late/${r.total}`;
+      cls = r.bad > 0 ? 'is-bad' : (r.warn > 0 ? 'is-warn' : '');
+    } else if (card.id === 'qc2_controller') {
+      badgeTxt = `${r.label} · ${r.avg_fmt} (${r.total})${r.bad ? ' · ' + r.bad + ' >30m' : ''}${r.skipped ? ' · ' + r.skipped + ' skip' : ''}`;
+      cls = r.bad > 0 ? 'is-bad' : (r.skipped > 0 ? 'is-warn' : '');
+    } else if (bdType === 'client') {
+      badgeTxt = `${r.label} ${r.dev}/${r.total} (${r.rate}%)`;
+      cls = r.dev > 0 ? 'is-bad' : '';
+    } else {
+      badgeTxt = `${r.label} (${r.dev})`;
+      cls = r.dev > 0 ? 'is-bad' : '';
+    }
+    return `<button class="bd-pill ${cls} ${isAct ? 'active' : ''}" type="button" onclick="STATE.breakdownFilter=(STATE.breakdownFilter===${JSON.stringify(r.key)}?'all':${JSON.stringify(r.key)}); renderDetails();">${esc(badgeTxt)}</button>`;
+  }).join('');
+
+  box.style.display = 'flex';
+  box.innerHTML = `
+    <span class="bd-title">${esc(titleMap[bdType] || 'Breakdown:')}</span>
+    <button class="bd-pill ${STATE.breakdownFilter === 'all' ? 'active' : ''}" type="button" onclick="STATE.breakdownFilter='all'; renderDetails();">All (${rows.length})</button>
+    ${pillsHtml}
+  `;
+}
+
 function renderDetails() {
   const card = (STATE.payload?.cards || []).find(x => x.id === STATE.activeMetric) || (STATE.payload?.cards || [])[0];
   if (!card) return;
   STATE.activeBucket = normNoActionBucket(STATE.activeBucket || 'all');
 
+  const isDev = card.group === 'deviation';
   document.getElementById('detailsTitle').textContent = card.title;
-  document.getElementById('detailsSub').textContent =
-    `Target ${card.target_label} · Average: ${card.avg_fmt} · ${STATE.payload.period?.label || ''} · Right-click any case for No Action`;
+  document.getElementById('detailsSub').textContent = isDev
+    ? `Target ${card.target_label} · Dev Rate: ${Number(card.dev_pct || 0).toFixed(1)}% (${card.avg_fmt}) · ${STATE.payload.period?.label || ''} · Right-click any case for No Action`
+    : `Target ${card.target_label} · Average: ${card.avg_fmt} · ${STATE.payload.period?.label || ''} · Right-click any case for No Action`;
   const ct = document.getElementById('crumbTitle');
   const ca = document.getElementById('crumbAvg');
   if (ct) ct.textContent = card.title;
-  if (ca) ca.textContent = card.avg_fmt;
+  if (ca) ca.textContent = isDev ? `${Number(card.dev_pct || 0).toFixed(1)}% (${card.avg_fmt})` : card.avg_fmt;
 
   const compactLbl = s => String(s || '').replace(/\s*([<>≤≥])\s*/g, '$1').trim();
   const pills = [
     { key: 'all', label: `All (${card.total_count})`, title: `All tracked cases (${card.total_count})`, cls: '' },
-    { key: 'over', label: `${compactLbl(card.over_label)} (${card.over_count})`, title: `${card.over_label} — Finished over SLA`, cls: 'b-over' },
-    { key: 'warning', label: `⚠️ Risk (${card.warning_count || 0})`, title: `${card.warning_label || 'At Risk'} — In-progress approaching SLA, act now!`, cls: 'b-warn' + ((card.warning_count || 0) > 0 ? ' has-risk' : '') },
-    { key: 'within', label: `${compactLbl(card.within_label)} (${card.within_count})`, title: `${card.within_label} — Finished within SLA`, cls: 'b-within' },
-    { key: 'ongoing', label: `WIP (${card.ongoing_count})`, title: `${card.ongoing_label || 'On-going'} — In-progress safely within SLA`, cls: 'b-ongoing' },
+    { key: 'over', label: `${compactLbl(card.over_label)} (${card.over_count})`, title: `${card.over_label}`, cls: 'b-over' },
+    { key: 'warning', label: `⚠️ ${card.id === 'qs_dev' ? 'Skip/Rej' : 'Risk'} (${card.warning_count || 0})`, title: `${card.warning_label || 'At Risk'}`, cls: 'b-warn' + ((card.warning_count || 0) > 0 ? ' has-risk' : '') },
+    { key: 'within', label: `${compactLbl(card.within_label)} (${card.within_count})`, title: `${card.within_label}`, cls: 'b-within' },
+    { key: 'ongoing', label: `${isDev ? 'Open' : 'WIP'} (${card.ongoing_count})`, title: `${card.ongoing_label || 'On-going'}`, cls: 'b-ongoing' },
     {
       key: 'no_action',
       label: `No Action (${getCardNoActionCount(card)})`,
-      title: `Archived / excluded edge cases (excluded from SLA & Avg, saved in Andon_No_Action DB for review). Right-click any case to move or restore.`,
+      title: `Archived / excluded edge cases (saved in Andon_No_Action DB). Right-click any case to move or restore.`,
       cls: 'b-muted',
     },
   ];
@@ -1452,6 +1618,7 @@ function renderDetails() {
     </button>
   `).join('');
 
+  renderDetailsBreakdown(card);
   renderDetailsList();
 }
 
@@ -1738,18 +1905,35 @@ function shortVnStamp(ts) {
 }
 
 function getFilteredCases() {
-  const cases = STATE.payload?.cases || [];
-  const q = (document.getElementById('detailSearch')?.value || '').trim().toLowerCase();
   const metric = STATE.activeMetric;
+  const cases = getMetricDataset(metric);
+  const q = (document.getElementById('detailSearch')?.value || '').trim().toLowerCase();
   const bucket = STATE.activeBucket;
+  const bd = STATE.breakdownFilter || 'all';
+  const cfg = METRIC_CFG[metric];
 
   const filtered = cases.filter(c => {
     const b = getMetricBucketForCase(c, metric);
     if (b === 'none') return false;
     if (bucket === 'all' && b === 'no_action') return false;
     if (bucket !== 'all' && b !== bucket) return false;
+
+    if (bd !== 'all') {
+      if (metric === 'qc2_handover' || metric === 'team_dev') {
+        if ((c.team || 'Other') !== bd) return false;
+      } else if (metric === 'qc2_controller' || metric === 'qs_dev') {
+        if ((c.quality_controller || 'Unassigned') !== bd) return false;
+      } else if (metric === 'client_dev') {
+        if ((c.client_tag || 'Other') !== bd) return false;
+      } else if (metric === 'dev_labels') {
+        const lbls = (c.labels_arr && c.labels_arr.length) ? c.labels_arr : ['(No Label)'];
+        if (!lbls.includes(bd)) return false;
+      }
+    }
+
     if (q) {
-      const hay = `${c.task_id} ${c.subtask_id} ${c.client_tag} ${c.client_comment_snippet} ${c.qs_author} ${c.assessment_points} ${c.reply_no_action_note || ''} ${c.qs_no_action_note || ''} ${c.fix_no_action_note || ''}`.toLowerCase();
+      const noteTxt = cfg ? (c[cfg.nKey] || '') : '';
+      const hay = `${c.task_id} ${c.subtask_id} ${c.client_tag} ${c.summary || ''} ${c.team || ''} ${c.operator || ''} ${c.quality_controller || ''} ${c.labels || ''} ${c.assessment_points || ''} ${c.client_comment_snippet || ''} ${c.qs_author || ''} ${noteTxt}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1758,19 +1942,24 @@ function getFilteredCases() {
   filtered.sort((a, b) => {
     const ba = getMetricBucketForCase(a, metric);
     const bb = getMetricBucketForCase(b, metric);
-    // Yellow (warning — take action NOW!) always sorted first, then ongoing, over, within
-    const rank = { warning: 0, ongoing: 1, over: 2, within: 3, no_action: 4 };
+    const isDevSort = ['team_dev', 'qs_dev', 'client_dev', 'dev_labels'].includes(metric);
+    const rank = isDevSort
+      ? { over: 0, warning: 1, ongoing: 2, within: 3, no_action: 4 }
+      : { warning: 0, ongoing: 1, over: 2, within: 3, no_action: 4 };
     if ((rank[ba] ?? 9) !== (rank[bb] ?? 9)) return (rank[ba] ?? 9) - (rank[bb] ?? 9);
-    return (b.client_comment_utc || '').localeCompare(a.client_comment_utc || '');
+    const tA = a.client_comment_utc || a.created_vn || '';
+    const tB = b.client_comment_utc || b.created_vn || '';
+    return String(tB).localeCompare(String(tA));
   });
   return filtered;
 }
 
 function buildNoActionBannerHtml(c, metricId, defaultTitle, defaultDesc) {
-  const noteField = metricId === 'client_reply' ? c.reply_no_action_note : (metricId === 'qs_assessment' ? c.qs_no_action_note : c.fix_no_action_note);
-  const atField = metricId === 'client_reply' ? c.reply_no_action_at_vn : (metricId === 'qs_assessment' ? c.qs_no_action_at_vn : c.fix_no_action_at_vn);
-  const reasonField = metricId === 'client_reply' ? (c.reply_no_action_reason || c.no_reply_reason) : (metricId === 'qs_assessment' ? c.qs_no_action_reason : c.fix_no_action_reason);
-  const prevFmt = metricId === 'client_reply' ? c.reply_prev_fmt : (metricId === 'qs_assessment' ? c.qs_prev_fmt : c.fix_prev_fmt);
+  const cfg = METRIC_CFG[metricId];
+  const noteField = cfg ? c[cfg.nKey] : '';
+  const atField = cfg ? c[cfg.aKey] : '';
+  const reasonField = metricId === 'client_reply' ? (c.reply_no_action_reason || c.no_reply_reason) : (cfg ? c[cfg.rKey] : '');
+  const prevFmt = cfg ? c[cfg.pbKey] ? (c[cfg.pfKey] || '') : '' : '';
   const isManual = reasonField === 'manual';
   const title = isManual ? '🚫 Moved to No Action (Human Edge-Case Archive)' : defaultTitle;
   const noteHtml = noteField ? `<div><span class="noact-note-tag">📝 Note: <b>${esc(noteField)}</b></span></div>` : '';
@@ -2084,6 +2273,188 @@ function renderFixingSpeedCard(c, lv, isCollapsed, idx) {
   `;
 }
 
+function bucketMetaChip(b, labelTxt, isLive = false, cid = '', kind = '') {
+  const cls = b === 'over' ? 'lag-red' : (b === 'warning' ? 'lag-amber' : (b === 'within' ? 'lag-green' : (b === 'no_action' ? 'lag-muted' : 'lag-blue')));
+  const liveAttrs = isLive ? `data-cid="${esc(cid)}" data-kind="${esc(kind)}"` : '';
+  return `<span class="lag-pill ${cls}${isLive ? ' live-timer' : ''}" ${liveAttrs}>${esc(labelTxt)}</span>`;
+}
+
+function renderQc2HandoverCard(c, lv, isCollapsed, idx) {
+  const b = normNoActionBucket(c.qc2_dl_bucket);
+  const isLive = !c.qc2_dl_done && b !== 'no_action' && c.deadline_utc;
+  let badgeTxt = c.qc2_dl_fmt || '—';
+  if (isLive && lv.qc2DlRemSec != null) {
+    badgeTxt = lv.qc2DlRemSec >= 0 ? `${fmtSec(lv.qc2DlRemSec)} to DL` : `Late ${fmtSec(Math.abs(lv.qc2DlRemSec))}`;
+  }
+  const pillHtml = bucketMetaChip(b, `${b === 'within' ? '≥30m' : (b === 'no_action' ? 'No Action' : 'Handover')}: ${badgeTxt}`, !!isLive, c.case_id, 'qc2_dl');
+  const bodyHtml = b === 'no_action'
+    ? `<div class="cdc-body">${buildNoActionBannerHtml(c, 'qc2_handover', '🚫 No Action', 'Subtask excluded from QC2 Handover SOP metrics.')}</div>`
+    : `<div class="cdc-body">
+         <div class="ai56-kv-grid">
+           <div class="ai56-kv"><div class="ai56-k">Team · Operator</div><div class="ai56-v">${esc(c.team || 'Other')} · ${esc(c.operator || 'Unassigned')}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Deadline (VN)</div><div class="ai56-v">${esc(c.deadline_vn || '—')}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">First QC2 Entry (VN)</div><div class="ai56-v">${esc(c.first_qc2_vn || 'Not in QC2 yet')}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Lead Time vs Target (≥30m)</div><div class="ai56-v">${esc(badgeTxt)}</div></div>
+         </div>
+         <div style="padding:2px 10px 8px;font-size:12px;color:var(--text-2);">${esc(c.summary || '')}</div>
+       </div>`;
+
+  return `
+    <div class="case-dossier-card state-${b} ${isCollapsed ? 'is-collapsed' : ''}" data-cid="${esc(c.case_id)}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}', '${esc(c.subtask_id)}')">
+        <div class="cdc-head-main">
+          <div class="cdc-head-top">
+            <span class="case-num">#${idx}</span>
+            <a class="sub-pill-link" href="${esc(c.subtask_url || c.jira_url)}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
+            ${c.task_id && c.task_id !== c.subtask_id ? `<a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>` : ''}
+            <span class="ai56-chip">${esc(c.team || 'Other')}</span>
+            <strong class="cdc-client">${esc(c.operator || 'Unassigned')}</strong>
+          </div>
+          <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.deadline_vn))} DL → ${c.first_qc2_vn ? esc(shortVnStamp(c.first_qc2_vn)) + ' QC2' : esc(c.status || 'Open')} <span class="cdc-head-snip">${esc(c.summary || '')}</span></div>
+        </div>
+        <div class="cdc-head-badges">
+          ${pillHtml}
+          <button class="row-link-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(c.subtask_id)}')" title="Copy direct case link">🔗</button>
+          <button class="cdc-dossier-btn" onclick="event.stopPropagation(); openDossier('${esc(c.case_id)}')" title="View Dossier">💬</button>
+          <span class="row-chevron" aria-hidden="true">${isCollapsed ? '▼' : '▲'}</span>
+        </div>
+      </div>
+      ${isCollapsed ? '' : bodyHtml}
+    </div>`;
+}
+
+function renderQc2ControllerCard(c, lv, isCollapsed, idx) {
+  const b = normNoActionBucket(c.qc2_ctrl_bucket);
+  const isLive = c.is_in_qc2_now && b !== 'no_action';
+  const curSec = lv.qc2CtrlSec != null ? lv.qc2CtrlSec : c.qc2_ctrl_sec;
+  const durFmt = b === 'no_action' ? 'No Action' : (curSec > 0 ? fmtSec(curSec) : '0s');
+  const skipBadge = c.qc2_skipped_12s ? `<span class="ai56-chip is-amber">Skipped ${esc(c.qc2_sec_per_photo ?? 0)}s/img</span>` : '';
+  const roundsHtml = (c.qc2_rounds || []).map(r => `
+    <div class="ai56-round-row">
+      <b>Round ${r.n} (${esc(r.to)})</b>
+      <span>VN ${esc(shortVnStamp(r.start_vn))} → ${esc(shortVnStamp(r.end_vn))}</span>
+      <span>Total: <b>${esc(fmtSec(r.dur_sec))}</b></span>
+      <span>Active QC: <b>${esc(fmtSec(r.active_sec))}</b> · Wait: ${esc(fmtSec(r.wait_sec))}</span>
+      <span>By: ${esc(r.inspector || '—')}</span>
+    </div>`).join('');
+
+  const bodyHtml = b === 'no_action'
+    ? `<div class="cdc-body">${buildNoActionBannerHtml(c, 'qc2_controller', '🚫 No Action', 'Subtask excluded from Quality Controller SOP metrics.')}</div>`
+    : `<div class="cdc-body">
+         <div class="ai56-kv-grid">
+           <div class="ai56-kv"><div class="ai56-k">Quality Controller</div><div class="ai56-v">${esc(c.quality_controller || 'Unassigned')} (${esc(c.team || 'Other')})</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Total QC2 Time (&lt;30m)</div><div class="ai56-v">${esc(durFmt)} (${c.qc2_rounds_count || 0} rounds)</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Active QC · Queue Wait</div><div class="ai56-v">${esc(c.qc2_active_fmt || '0s')} active · ${esc(c.qc2_wait_fmt || '0s')} wait</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Photos · Speed · Rejects</div><div class="ai56-v">${c.photos_total ?? 0} imgs · ${c.qc2_sec_per_photo != null ? esc(c.qc2_sec_per_photo + 's/img') : '—'} · ${c.reject_count ?? 0} rej</div></div>
+         </div>
+         ${roundsHtml ? `<div class="ai56-rounds">${roundsHtml}</div>` : ''}
+       </div>`;
+
+  return `
+    <div class="case-dossier-card state-${b} ${isCollapsed ? 'is-collapsed' : ''}" data-cid="${esc(c.case_id)}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}', '${esc(c.subtask_id)}')">
+        <div class="cdc-head-main">
+          <div class="cdc-head-top">
+            <span class="case-num">#${idx}</span>
+            <a class="sub-pill-link" href="${esc(c.subtask_url || c.jira_url)}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
+            <span class="ai56-chip">${esc(c.team || 'Other')}</span>
+            <strong class="cdc-client">${esc(c.quality_controller || 'Unassigned')}</strong>
+            ${skipBadge}
+          </div>
+          <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.last_qc2_vn || c.created_vn))} · Op: ${esc(c.operator || '—')} · ${c.photos_total ?? 0} imgs <span class="cdc-head-snip">${esc(c.summary || '')}</span></div>
+        </div>
+        <div class="cdc-head-badges">
+          ${bucketMetaChip(b, `${b === 'no_action' ? 'No Action' : (b === 'over' ? '>30m' : (b === 'within' ? '≤30m' : 'QC2'))}: ${durFmt}`, !!isLive, c.case_id, 'qc2_ctrl')}
+          <button class="row-link-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(c.subtask_id)}')" title="Copy direct case link">🔗</button>
+          <button class="cdc-dossier-btn" onclick="event.stopPropagation(); openDossier('${esc(c.case_id)}')" title="View Dossier">💬</button>
+          <span class="row-chevron" aria-hidden="true">${isCollapsed ? '▼' : '▲'}</span>
+        </div>
+      </div>
+      ${isCollapsed ? '' : bodyHtml}
+    </div>`;
+}
+
+function renderSubtaskDevCard(c, metricId, isCollapsed, idx) {
+  const b = normNoActionBucket(metricId === 'qs_dev' ? c.qs_dev_bucket : c.team_dev_bucket);
+  const badgeLabel = b === 'no_action' ? 'No Action' : (c.is_cpp_dev ? `CPP ${c.cpp}` : (b === 'warning' ? (metricId === 'qs_dev' && c.qc2_skipped_12s ? `Skip ${c.qc2_sec_per_photo ?? 0}s/img` : `Rework/Rej (${c.reject_count || 0})`) : (b === 'within' ? 'Clean' : (c.status || 'Open'))));
+  const bodyHtml = b === 'no_action'
+    ? `<div class="cdc-body">${buildNoActionBannerHtml(c, metricId, '🚫 No Action', 'Subtask excluded from Deviation KPI.')}</div>`
+    : `<div class="cdc-body">
+         <div class="ai56-kv-grid">
+           <div class="ai56-kv"><div class="ai56-k">Team · Operator</div><div class="ai56-v">${esc(c.team || 'Other')} · ${esc(c.operator || 'Unassigned')}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Quality Controller</div><div class="ai56-v">${esc(c.quality_controller || 'Unassigned')}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">CPP · Photos · Speed</div><div class="ai56-v">${c.cpp != null ? 'CPP ' + esc(c.cpp) : '—'} · ${c.photos_total ?? 0} imgs · ${c.qc2_sec_per_photo != null ? esc(c.qc2_sec_per_photo + 's/img') : '—'}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Created (VN) · Client</div><div class="ai56-v">${esc(c.created_vn || c.created_date_vn || '—')} · ${esc(c.client_tag || '—')}</div></div>
+         </div>
+         <div style="padding:2px 10px 8px;font-size:12px;color:var(--text-2);"><b>Labels:</b> ${esc(c.labels || '—')} · <b>Summary:</b> ${esc(c.summary || '')}</div>
+       </div>`;
+
+  return `
+    <div class="case-dossier-card state-${b} ${isCollapsed ? 'is-collapsed' : ''}" data-cid="${esc(c.case_id)}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}', '${esc(c.subtask_id)}')">
+        <div class="cdc-head-main">
+          <div class="cdc-head-top">
+            <span class="case-num">#${idx}</span>
+            <a class="sub-pill-link" href="${esc(c.subtask_url || c.jira_url)}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
+            ${c.task_id && c.task_id !== c.subtask_id ? `<a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" onclick="event.stopPropagation()">${esc(c.task_id)} ↗</a>` : ''}
+            <span class="ai56-chip">${esc(c.team || 'Other')}</span>
+            <strong class="cdc-client">${esc(metricId === 'qs_dev' ? (c.quality_controller || 'Unassigned') : (c.operator || 'Unassigned'))}</strong>
+          </div>
+          <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.created_vn || c.created_date_vn))} · ${metricId === 'qs_dev' ? 'Op: ' + esc(c.operator || '—') : 'QS: ' + esc(c.quality_controller || '—')} · ${esc(c.client_tag || '—')} <span class="cdc-head-snip">${esc(c.labels || c.summary || '')}</span></div>
+        </div>
+        <div class="cdc-head-badges">
+          ${bucketMetaChip(b, badgeLabel)}
+          <button class="row-link-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(c.subtask_id)}')" title="Copy direct case link">🔗</button>
+          <button class="cdc-dossier-btn" onclick="event.stopPropagation(); openDossier('${esc(c.case_id)}')" title="View Dossier">💬</button>
+          <span class="row-chevron" aria-hidden="true">${isCollapsed ? '▼' : '▲'}</span>
+        </div>
+      </div>
+      ${isCollapsed ? '' : bodyHtml}
+    </div>`;
+}
+
+function renderMainDevCard(c, metricId, isCollapsed, idx) {
+  const b = normNoActionBucket(metricId === 'dev_labels' ? c.label_dev_bucket : c.client_dev_bucket);
+  const lbls = (c.labels_arr && c.labels_arr.length) ? c.labels_arr : [];
+  const badgeLabel = b === 'no_action' ? 'No Action' : (c.is_deviation ? (metricId === 'dev_labels' ? (lbls[0] || 'Missing Label!') : 'Deviation') : (b === 'warning' ? 'Borderline' : (b === 'within' ? 'Clean' : (c.status || 'Open'))));
+  const lblChips = lbls.map(l => `<span class="ai56-chip ${c.is_deviation ? 'is-red' : ''}">${esc(l)}</span>`).join('') || `<span class="ai56-chip ${c.is_deviation ? 'is-amber' : ''}">No Label</span>`;
+
+  const bodyHtml = b === 'no_action'
+    ? `<div class="cdc-body">${buildNoActionBannerHtml(c, metricId, '🚫 No Action', 'Main task excluded from Deviation KPI.')}</div>`
+    : `<div class="cdc-body">
+         <div class="ai56-kv-grid">
+           <div class="ai56-kv"><div class="ai56-k">Client Tag</div><div class="ai56-v">${esc(c.client_tag || 'Other')}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Assessment Points</div><div class="ai56-v">${esc(c.assessment_points || 'Unassessed')}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Linked Team / QS</div><div class="ai56-v">${esc(c.team || '—')} · Op: ${esc(c.operator || '—')} · QS: ${esc(c.quality_controller || '—')}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Created (VN) · Status</div><div class="ai56-v">${esc(c.created_vn || c.created_date_vn || '—')} · ${esc(c.status || '')}</div></div>
+         </div>
+         <div class="ai56-lbl-row">${lblChips}</div>
+         <div style="padding:0 10px 8px;font-size:12px;color:var(--text-2);">${esc(c.summary || '')}</div>
+       </div>`;
+
+  return `
+    <div class="case-dossier-card state-${b} ${isCollapsed ? 'is-collapsed' : ''}" data-cid="${esc(c.case_id)}">
+      <div class="cdc-header" onclick="toggleDetailRow('${esc(c.case_id)}', '${esc(c.task_id)}')">
+        <div class="cdc-head-main">
+          <div class="cdc-head-top">
+            <span class="case-num">#${idx}</span>
+            <a class="task-pill-link" href="${esc(c.jira_url)}" target="_blank" onclick="event.stopPropagation()">📋 ${esc(c.task_id)} ↗</a>
+            ${c.subtask_id && c.subtask_id !== '—' ? `<a class="sub-pill-link" href="${esc(c.subtask_url)}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>` : ''}
+            <strong class="cdc-client">${esc(c.client_tag || 'Other')}</strong>
+          </div>
+          <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.created_vn || c.created_date_vn))} · ${esc(c.assessment_points || 'Unassessed')} · ${c.team ? esc(c.team) + ' · ' : ''}<span class="cdc-head-snip">${esc(lbls.join(', ') || c.summary || '')}</span></div>
+        </div>
+        <div class="cdc-head-badges">
+          ${bucketMetaChip(b, badgeLabel)}
+          <button class="row-link-btn" onclick="copyCaseLink(event, '${esc(c.case_id)}', '${esc(c.task_id)}')" title="Copy direct case link">🔗</button>
+          <button class="cdc-dossier-btn" onclick="event.stopPropagation(); openDossier('${esc(c.case_id)}')" title="View Dossier">💬</button>
+          <span class="row-chevron" aria-hidden="true">${isCollapsed ? '▼' : '▲'}</span>
+        </div>
+      </div>
+      ${isCollapsed ? '' : bodyHtml}
+    </div>`;
+}
+
 function renderDetailsList() {
   const filtered = getFilteredCases();
   const container = document.getElementById('casesGrid');
@@ -2101,6 +2472,10 @@ function renderDetailsList() {
     if (metric === 'client_reply') return renderClientReplyCard(c, lv, isCollapsed, idx);
     if (metric === 'qs_assessment') return renderQsAssessmentCard(c, lv, isCollapsed, idx);
     if (metric === 'fixing_speed') return renderFixingSpeedCard(c, lv, isCollapsed, idx);
+    if (metric === 'qc2_handover') return renderQc2HandoverCard(c, lv, isCollapsed, idx);
+    if (metric === 'qc2_controller') return renderQc2ControllerCard(c, lv, isCollapsed, idx);
+    if (metric === 'team_dev' || metric === 'qs_dev') return renderSubtaskDevCard(c, metric, isCollapsed, idx);
+    if (metric === 'client_dev' || metric === 'dev_labels') return renderMainDevCard(c, metric, isCollapsed, idx);
     return renderClientReplyCard(c, lv, isCollapsed, idx);
   }).join('');
 }
@@ -2129,20 +2504,18 @@ function positionContextMenu(menu, x, y) {
 
 function openCaseContextMenu(caseId, metric, clientX, clientY, noteMode = false) {
   const menu = document.getElementById('caseCtxMenu');
-  const c = (STATE.payload?.cases || []).find(x => x.case_id === caseId);
-  if (!menu || !c) return;
+  const c = findCaseById(caseId, metric);
+  const cfg = METRIC_CFG[metric];
+  if (!menu || !c || !cfg) return;
   _ctxTarget = { caseId, metric };
 
   const curBucket = getMetricBucketForCase(c, metric);
   const isNoAction = curBucket === 'no_action';
-  const reason = metric === 'client_reply' ? (c.reply_no_action_reason || c.no_reply_reason)
-               : (metric === 'qs_assessment' ? c.qs_no_action_reason : c.fix_no_action_reason);
-  const curNote = metric === 'client_reply' ? (c.reply_no_action_note || '')
-                : (metric === 'qs_assessment' ? (c.qs_no_action_note || '') : (c.fix_no_action_note || ''));
-  const metricLbl = metric === 'client_reply' ? 'Client Reply SLA'
-                  : (metric === 'qs_assessment' ? 'QS Assessment SLA' : 'Fixing Speed SLA');
-  const displayKey = (metric === 'fixing_speed' && c.subtask_id && c.subtask_id !== '—') ? c.subtask_id : c.task_id;
-  const targetUrl = (metric === 'fixing_speed' && c.subtask_url) ? c.subtask_url : c.jira_url;
+  const reason = metric === 'client_reply' ? (c.reply_no_action_reason || c.no_reply_reason) : c[cfg.rKey];
+  const curNote = c[cfg.nKey] || '';
+  const metricLbl = cfg.label;
+  const displayKey = (cfg.preferSubtask && c.subtask_id && c.subtask_id !== '—') ? c.subtask_id : c.task_id;
+  const targetUrl = (cfg.preferSubtask && c.subtask_url) ? c.subtask_url : c.jira_url;
 
   if (noteMode) {
     const op = isNoAction ? 'note' : 'set';
@@ -2240,9 +2613,17 @@ function openCaseContextMenu(caseId, metric, clientX, clientY, noteMode = false)
   });
 }
 
+function devPctToHealth(devPct) {
+  if (devPct <= 1.75) return Math.round(90 + (1 - devPct / 1.75) * 10);
+  if (devPct <= 3.0) return Math.round(89 - ((devPct - 1.75) / 1.25) * 9);
+  return Math.round(75 - Math.min(1, (devPct - 3.0) / 5.0) * 55);
+}
+
 function recomputeLocalCards() {
   if (!STATE.payload || !Array.isArray(STATE.payload.cases)) return;
   const cases = STATE.payload.cases;
+  const subCases = Array.isArray(STATE.payload.subtask_cases) ? STATE.payload.subtask_cases : [];
+  const mainCases = Array.isArray(STATE.payload.main_cases) ? STATE.payload.main_cases : [];
   const countB = (arr, field, b) => arr.filter(x => normNoActionBucket(x[field]) === b).length;
   const avg = vals => vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) : null;
   const calcPL = (withinCnt, overCnt, openBreachCnt) => {
@@ -2311,18 +2692,186 @@ function recomputeLocalCards() {
         total_count: fOver + fWarn + fWithin + fOngoing,
         subtitle: `Avg per output (${fDone.length} closed subtasks)`,
       });
+    } else if (card.id === 'qc2_handover') {
+      const arr = subCases.filter(c => normNoActionBucket(c.qc2_dl_bucket) !== 'none');
+      const over = countB(arr, 'qc2_dl_bucket', 'over');
+      const warn = countB(arr, 'qc2_dl_bucket', 'warning');
+      const within = countB(arr, 'qc2_dl_bucket', 'within');
+      const ongoing = countB(arr, 'qc2_dl_bucket', 'ongoing');
+      const noAct = countB(arr, 'qc2_dl_bucket', 'no_action');
+      const openBreach = arr.filter(c => normNoActionBucket(c.qc2_dl_bucket) === 'over' && !c.qc2_dl_done).length;
+      const pl = calcPL(within, over, openBreach);
+      const tmMap = {};
+      arr.forEach(x => {
+        const b = normNoActionBucket(x.qc2_dl_bucket);
+        if (b === 'no_action') return;
+        const k = x.team || 'Other';
+        if (!tmMap[k]) tmMap[k] = { key: k, label: k, total: 0, bad: 0, warn: 0 };
+        tmMap[k].total++;
+        if (b === 'over') tmMap[k].bad++;
+        if (b === 'warning') tmMap[k].warn++;
+      });
+      Object.assign(card, {
+        compliance_pct: pl.pct, light: pl.light,
+        over_count: over, warning_count: warn, within_count: within, ongoing_count: ongoing,
+        no_action_count: noAct, ongoing_breach: openBreach,
+        total_count: over + warn + within + ongoing,
+        breakdown: Object.values(tmMap).sort((a, b) => (b.bad - a.bad) || (b.warn - a.warn) || (b.total - a.total)),
+      });
+    } else if (card.id === 'qc2_controller') {
+      const arr = subCases.filter(c => normNoActionBucket(c.qc2_ctrl_bucket) !== 'none');
+      const over = countB(arr, 'qc2_ctrl_bucket', 'over');
+      const warn = countB(arr, 'qc2_ctrl_bucket', 'warning');
+      const within = countB(arr, 'qc2_ctrl_bucket', 'within');
+      const ongoing = countB(arr, 'qc2_ctrl_bucket', 'ongoing');
+      const noAct = countB(arr, 'qc2_ctrl_bucket', 'no_action');
+      const openBreach = arr.filter(c => normNoActionBucket(c.qc2_ctrl_bucket) === 'over' && !c.qc2_ctrl_done).length;
+      const pl = calcPL(within, over, openBreach);
+      const qsMap = {};
+      arr.forEach(x => {
+        const b = normNoActionBucket(x.qc2_ctrl_bucket);
+        if (b === 'no_action') return;
+        const k = x.quality_controller || 'Unassigned';
+        if (!qsMap[k]) qsMap[k] = { key: k, label: k, team: x.team, total: 0, bad: 0, skipped: 0, sum_sec: 0, done_cnt: 0 };
+        qsMap[k].total++;
+        if (b === 'over') qsMap[k].bad++;
+        if (x.qc2_skipped_12s) qsMap[k].skipped++;
+        if (x.qc2_ctrl_done && x.qc2_ctrl_sec > 0) { qsMap[k].sum_sec += x.qc2_ctrl_sec; qsMap[k].done_cnt++; }
+      });
+      const bd = Object.values(qsMap).map(x => ({ ...x, avg_fmt: x.done_cnt ? fmtSec(x.sum_sec / x.done_cnt) : '—' }))
+        .sort((a, b) => (b.bad - a.bad) || (b.skipped - a.skipped) || (b.total - a.total));
+      Object.assign(card, {
+        compliance_pct: pl.pct, light: pl.light,
+        over_count: over, warning_count: warn, within_count: within, ongoing_count: ongoing,
+        no_action_count: noAct, ongoing_breach: openBreach,
+        total_count: over + warn + within + ongoing,
+        breakdown: bd,
+      });
+    } else if (card.id === 'team_dev') {
+      const arr = subCases.filter(c => normNoActionBucket(c.team_dev_bucket) !== 'none');
+      const over = countB(arr, 'team_dev_bucket', 'over');
+      const warn = countB(arr, 'team_dev_bucket', 'warning');
+      const within = countB(arr, 'team_dev_bucket', 'within');
+      const ongoing = countB(arr, 'team_dev_bucket', 'ongoing');
+      const noAct = countB(arr, 'team_dev_bucket', 'no_action');
+      const tot = over + warn + within + ongoing;
+      const pct = tot > 0 ? Math.round((over / tot) * 1000) / 10 : 0;
+      const m = {};
+      arr.forEach(x => {
+        const b = normNoActionBucket(x.team_dev_bucket);
+        if (b === 'no_action') return;
+        const k = x.team || 'Other';
+        if (!m[k]) m[k] = { key: k, label: k, total: 0, dev: 0, warn: 0 };
+        m[k].total++;
+        if (b === 'over') m[k].dev++;
+        if (b === 'warning') m[k].warn++;
+      });
+      const bd = Object.values(m).map(x => ({ ...x, rate: x.total ? Math.round((x.dev / x.total) * 1000) / 10 : 0 }))
+        .sort((a, b) => (b.rate - a.rate) || (b.dev - a.dev) || (b.total - a.total));
+      Object.assign(card, {
+        dev_pct: pct, health_score: devPctToHealth(pct), compliance_pct: pct,
+        light: pct <= 1.75 ? 'green' : (pct <= 3.0 ? 'amber' : 'red'),
+        avg_fmt: `${over}/${tot}`,
+        over_count: over, warning_count: warn, within_count: within, ongoing_count: ongoing,
+        no_action_count: noAct, total_count: tot,
+        subtitle: bd.length && bd[0].dev > 0 ? `${bd[0].label}: ${bd[0].rate}%` : '0% Dev',
+        breakdown: bd,
+      });
+    } else if (card.id === 'qs_dev') {
+      const arr = subCases.filter(c => normNoActionBucket(c.qs_dev_bucket) !== 'none');
+      const over = countB(arr, 'qs_dev_bucket', 'over');
+      const warn = countB(arr, 'qs_dev_bucket', 'warning');
+      const within = countB(arr, 'qs_dev_bucket', 'within');
+      const ongoing = countB(arr, 'qs_dev_bucket', 'ongoing');
+      const noAct = countB(arr, 'qs_dev_bucket', 'no_action');
+      const tot = over + warn + within + ongoing;
+      const pct = tot > 0 ? Math.round((over / tot) * 1000) / 10 : 0;
+      const m = {};
+      arr.forEach(x => {
+        const b = normNoActionBucket(x.qs_dev_bucket);
+        if (b === 'no_action') return;
+        const k = x.quality_controller || 'Unassigned';
+        if (!m[k]) m[k] = { key: k, label: k, team: x.team, total: 0, dev: 0, skipped: 0 };
+        m[k].total++;
+        if (b === 'over') m[k].dev++;
+        if (x.qc2_skipped_12s) m[k].skipped++;
+      });
+      const bd = Object.values(m).map(x => ({ ...x, rate: x.total ? Math.round((x.dev / x.total) * 1000) / 10 : 0 }))
+        .sort((a, b) => (b.dev - a.dev) || (b.rate - a.rate) || (b.skipped - a.skipped) || (b.total - a.total));
+      Object.assign(card, {
+        dev_pct: pct, health_score: devPctToHealth(pct), compliance_pct: pct,
+        light: pct <= 1.75 ? 'green' : (pct <= 3.0 ? 'amber' : 'red'),
+        avg_fmt: `${over}/${tot}`,
+        over_count: over, warning_count: warn, within_count: within, ongoing_count: ongoing,
+        no_action_count: noAct, total_count: tot,
+        subtitle: bd.length && bd[0].dev > 0 ? `${bd[0].label}: ${bd[0].dev}/${bd[0].total}` : '0% Dev',
+        breakdown: bd,
+      });
+    } else if (card.id === 'client_dev') {
+      const over = countB(mainCases, 'client_dev_bucket', 'over');
+      const warn = countB(mainCases, 'client_dev_bucket', 'warning');
+      const within = countB(mainCases, 'client_dev_bucket', 'within');
+      const ongoing = countB(mainCases, 'client_dev_bucket', 'ongoing');
+      const noAct = countB(mainCases, 'client_dev_bucket', 'no_action');
+      const tot = over + warn + within + ongoing;
+      const pct = tot > 0 ? Math.round((over / tot) * 1000) / 10 : 0;
+      const m = {};
+      mainCases.forEach(x => {
+        const b = normNoActionBucket(x.client_dev_bucket);
+        if (b === 'no_action') return;
+        const k = x.client_tag || 'Other';
+        if (!m[k]) m[k] = { key: k, label: k, total: 0, dev: 0 };
+        m[k].total++;
+        if (b === 'over') m[k].dev++;
+      });
+      const bd = Object.values(m).map(x => ({ ...x, rate: x.total ? Math.round((x.dev / x.total) * 1000) / 10 : 0 }))
+        .sort((a, b) => (b.dev - a.dev) || (b.rate - a.rate) || (b.total - a.total));
+      Object.assign(card, {
+        dev_pct: pct, health_score: devPctToHealth(pct), compliance_pct: pct,
+        light: pct <= 1.75 ? 'green' : (pct <= 3.0 ? 'amber' : 'red'),
+        avg_fmt: `${over}/${tot}`,
+        over_count: over, warning_count: warn, within_count: within, ongoing_count: ongoing,
+        no_action_count: noAct, total_count: tot,
+        subtitle: bd.length && bd[0].dev > 0 ? `${bd[0].label} (${bd[0].dev})` : '0 Dev',
+        breakdown: bd,
+      });
+    } else if (card.id === 'dev_labels') {
+      const over = countB(mainCases, 'label_dev_bucket', 'over');
+      const warn = countB(mainCases, 'label_dev_bucket', 'warning');
+      const within = countB(mainCases, 'label_dev_bucket', 'within');
+      const ongoing = countB(mainCases, 'label_dev_bucket', 'ongoing');
+      const noAct = countB(mainCases, 'label_dev_bucket', 'no_action');
+      const tot = over + warn + within + ongoing;
+      const devTot = over + warn;
+      const pct = tot > 0 ? Math.round((devTot / tot) * 1000) / 10 : 0;
+      const m = {};
+      mainCases.forEach(x => {
+        const b = normNoActionBucket(x.label_dev_bucket);
+        if (b !== 'over' && b !== 'warning') return;
+        const lbls = (x.labels_arr && x.labels_arr.length) ? x.labels_arr : ['(No Label)'];
+        lbls.forEach(l => {
+          if (!m[l]) m[l] = { key: l, label: l, dev: 0, total: 0 };
+          m[l].dev++; m[l].total++;
+        });
+      });
+      const bd = Object.values(m).sort((a, b) => (b.dev - a.dev) || a.label.localeCompare(b.label));
+      Object.assign(card, {
+        dev_pct: pct, health_score: devPctToHealth(pct), compliance_pct: pct,
+        light: pct <= 1.75 ? 'green' : (pct <= 3.0 ? 'amber' : 'red'),
+        avg_fmt: `${devTot}/${tot}`,
+        over_count: over, warning_count: warn, within_count: within, ongoing_count: ongoing,
+        no_action_count: noAct, total_count: tot,
+        subtitle: bd.length ? `${bd[0].label} (${bd[0].dev})` : '0 Labels',
+        breakdown: bd,
+      });
     }
   });
 }
 
 async function submitCaseNoAction(caseId, metric, op = 'set', reasonNote = '') {
-  const c = (STATE.payload?.cases || []).find(x => x.case_id === caseId);
-  if (!c) return;
-  const cfg = metric === 'client_reply'
-    ? { bKey: 'reply_bucket', fKey: 'reply_fmt', rKey: 'reply_no_action_reason', nKey: 'reply_no_action_note', aKey: 'reply_no_action_at_vn', pbKey: 'reply_prev_bucket', pfKey: 'reply_prev_fmt', origKey: '_orig_reply' }
-    : (metric === 'qs_assessment'
-        ? { bKey: 'qs_bucket', fKey: 'qs_fmt', rKey: 'qs_no_action_reason', nKey: 'qs_no_action_note', aKey: 'qs_no_action_at_vn', pbKey: 'qs_prev_bucket', pfKey: 'qs_prev_fmt', origKey: '_orig_qs' }
-        : { bKey: 'fix_bucket', fKey: 'fix_speed_fmt', rKey: 'fix_no_action_reason', nKey: 'fix_no_action_note', aKey: 'fix_no_action_at_vn', pbKey: 'fix_prev_bucket', pfKey: 'fix_prev_fmt', origKey: '_orig_fix' });
+  const c = findCaseById(caseId, metric);
+  const cfg = METRIC_CFG[metric];
+  if (!c || !cfg) return;
 
   const prevBucket = normNoActionBucket(c[cfg.bKey]);
   const prevFmt = c[cfg.fKey] || '';
@@ -2381,10 +2930,10 @@ async function submitCaseNoAction(caseId, metric, op = 'set', reasonNote = '') {
       subtask_id: (c.subtask_id && c.subtask_id !== '—') ? c.subtask_id : '',
       reason: reasonNote,
       client_tag: (c.client_tag && c.client_tag !== '—') ? c.client_tag : '',
-      case_date_vn: c.client_comment_date_vn || '',
+      case_date_vn: c.client_comment_date_vn || c.created_date_vn || '',
       prev_bucket: prevBucket !== 'no_action' ? prevBucket : (c[cfg.pbKey] || ''),
       prev_fmt: prevBucket !== 'no_action' ? prevFmt : (c[cfg.pfKey] || ''),
-      snippet: String(c.client_comment_snippet || '').slice(0, 160),
+      snippet: String(c.client_comment_snippet || c.summary || '').slice(0, 160),
     });
     const res = await fetch(`${GAS_URL}?${qs.toString()}`).then(r => r.json());
     if (!res || !res.ok) throw new Error(res?.error || 'Failed to save No Action');
@@ -2446,7 +2995,9 @@ function bindCaseContextMenuHandlers() {
 
 function updateLiveTimersInDom() {
   if (!STATE.payload) return;
-  const map = new Map((STATE.payload.cases || []).map(c => [c.case_id, c]));
+  const map = new Map();
+  (STATE.payload.cases || []).forEach(c => map.set(c.case_id, c));
+  (STATE.payload.subtask_cases || []).forEach(c => map.set(c.case_id, c));
   document.querySelectorAll('.live-timer').forEach(el => {
     const c = map.get(el.dataset.cid);
     if (!c) return;
@@ -2456,6 +3007,8 @@ function updateLiveTimersInDom() {
     else if (k === 'qs' && !c.qs_done && normNoActionBucket(c.qs_bucket) !== 'none' && normNoActionBucket(c.qs_bucket) !== 'no_action') el.textContent = fmtSec(lv.qsSec);
     else if (k === 'fix' && !c.fix_done && normNoActionBucket(c.fix_bucket) !== 'none' && normNoActionBucket(c.fix_bucket) !== 'no_action') el.textContent = lv.fixSpeedSec != null ? fmtSec(lv.fixSpeedSec) + '/o' : fmtSec(lv.fixSec);
     else if (k === 'fix_raw' && !c.fix_done && normNoActionBucket(c.fix_bucket) !== 'none' && normNoActionBucket(c.fix_bucket) !== 'no_action') el.textContent = fmtSec(lv.fixSec);
+    else if (k === 'qc2_dl' && !c.qc2_dl_done && c.qc2_dl_bucket !== 'no_action' && lv.qc2DlRemSec != null) el.textContent = 'Handover: ' + (lv.qc2DlRemSec >= 0 ? fmtSec(lv.qc2DlRemSec) + ' to DL' : 'Late ' + fmtSec(Math.abs(lv.qc2DlRemSec)));
+    else if (k === 'qc2_ctrl' && c.is_in_qc2_now && c.qc2_ctrl_bucket !== 'no_action' && lv.qc2CtrlSec != null) el.textContent = (c.qc2_ctrl_bucket === 'over' ? '>30m: ' : 'QC2: ') + fmtSec(lv.qc2CtrlSec);
   });
 }
 
@@ -2467,11 +3020,11 @@ function openDossier(caseId) {
   STATE.dossierTab = 'qs';
   document.getElementById('sheetBackdrop').classList.add('open');
   renderDossier();
-  const c = (STATE.payload?.cases || []).find(x => x.case_id === caseId);
+  const c = findCaseById(caseId, STATE.activeMetric);
   if (c && !Array.isArray(c.all_comments) && !c._dossierLoading && isCloudMode()) {
     c._dossierLoading = true;
-    const key = String(c.case_id || '').endsWith('#sub') ? c.subtask_id : c.task_id;
-    const url = `${apiBase()}?action=dossier&key=${encodeURIComponent(key)}&date=${encodeURIComponent(c.client_comment_date_vn || '')}`;
+    const key = (String(c.case_id || '').endsWith('#sub') || (c.case_id && String(c.case_id).startsWith('IN-'))) ? c.subtask_id : c.task_id;
+    const url = `${apiBase()}?action=dossier&key=${encodeURIComponent(key)}&date=${encodeURIComponent(c.client_comment_date_vn || c.created_date_vn || '')}`;
     fetch(url).then(r => r.json()).then(res => {
       c._dossierLoading = false;
       if (res && res.ok) {
@@ -2504,19 +3057,36 @@ function copyVal(text, btn) {
 }
 
 function renderDossier() {
-  const c = (STATE.payload?.cases || []).find(x => x.case_id === STATE.dossierCaseId);
+  const c = findCaseById(STATE.dossierCaseId, STATE.activeMetric);
   if (!c) return;
   const lv = liveCaseSeconds(c);
-
-  const msCls = (bucket, sec, limit) => {
-    if (bucket === 'over' || (bucket === 'ongoing' && sec > limit)) return 'bad';
-    if (bucket === 'ongoing') return 'warn';
-    if (bucket === 'within') return 'ok';
-    return '';
-  };
+  const isAi56Case = (c.reply_bucket === undefined);
 
   let tabBody = '';
-  if (STATE.dossierTab === 'qs') {
+  if (STATE.dossierTab === 'qs' && isAi56Case) {
+    const isSub = c.qc2_ctrl_bucket !== undefined;
+    tabBody = isSub ? `
+      <div class="sh-section">
+        <h4>🛡️ Subtask QC2 &amp; Quality Summary (VN Time)</h4>
+        <div class="ai56-kv-grid">
+          <div class="ai56-kv"><div class="ai56-k">Team · Operator</div><div class="ai56-v">${esc(c.team || 'Other')} · ${esc(c.operator || 'Unassigned')}</div></div>
+          <div class="ai56-kv"><div class="ai56-k">Quality Controller</div><div class="ai56-v">${esc(c.quality_controller || 'Unassigned')}</div></div>
+          <div class="ai56-kv"><div class="ai56-k">Deadline · First QC2 (VN)</div><div class="ai56-v">${esc(c.deadline_vn || '—')} → ${esc(c.first_qc2_vn || 'None')} (${esc(c.qc2_dl_fmt || '—')})</div></div>
+          <div class="ai56-kv"><div class="ai56-k">QC2 Clock · Active · Wait</div><div class="ai56-v">${esc(c.qc2_ctrl_fmt || '0s')} · ${esc(c.qc2_active_fmt || '0s')} active · ${esc(c.qc2_wait_fmt || '0s')} wait</div></div>
+          <div class="ai56-kv"><div class="ai56-k">Photos · Sec/Photo · Rejects</div><div class="ai56-v">${c.photos_total ?? 0} imgs · ${c.qc2_sec_per_photo != null ? esc(c.qc2_sec_per_photo + 's/img') : '—'} · ${c.reject_count ?? 0} rej</div></div>
+          <div class="ai56-kv"><div class="ai56-k">CPP · Labels</div><div class="ai56-v">${c.cpp != null ? 'CPP ' + esc(c.cpp) : '—'} · ${esc(c.labels || '—')}</div></div>
+        </div>
+      </div>` : `
+      <div class="sh-section">
+        <h4>🛡️ Assignment Deviation Summary (VN Time)</h4>
+        <div class="ai56-kv-grid">
+          <div class="ai56-kv"><div class="ai56-k">Client · Created (VN)</div><div class="ai56-v">${esc(c.client_tag || 'Other')} · ${esc(c.created_vn || '—')}</div></div>
+          <div class="ai56-kv"><div class="ai56-k">Assessment Points</div><div class="ai56-v">${esc(c.assessment_points || 'Unassessed')}</div></div>
+          <div class="ai56-kv"><div class="ai56-k">Labels</div><div class="ai56-v">${esc(c.labels || 'No Label')}</div></div>
+          <div class="ai56-kv"><div class="ai56-k">Linked Team / Operator / QS</div><div class="ai56-v">${esc(c.team || '—')} · ${esc(c.operator || '—')} · ${esc(c.quality_controller || '—')}</div></div>
+        </div>
+      </div>`;
+  } else if (STATE.dossierTab === 'qs') {
     const clientTexts = (c.client_comments || []).map((cc, idx) =>
       `<div class="quote-block" style="margin-bottom:8px;"><b>#${idx + 1} · ${esc(cc.author)}</b> (${esc(cc.created_oslo)} Oslo)<br>${esc(cc.body)}</div>`
     ).join('') || `<div class="quote-block">${esc(c.client_comment_snippet || '—')}</div>`;

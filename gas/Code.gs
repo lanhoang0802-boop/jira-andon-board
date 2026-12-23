@@ -97,6 +97,21 @@ var WARN_FIXING_SPEED_SEC = 300;                                     // 5m/o
 var CLIENT_NO_SUBTASK_CUTOFF_SEC = 1200; // 20m: if no assessment subtask created within 20m of unreplied comment -> No Reply
 var NO_REPLY_RECHECK_SEC = 5400;         // 90m: re-check No Reply tasks 1x after 90m to ensure nothing was missed
 
+// AI56 Unified Vietnam Time (UTC+7) Workflow & Deviation KPIs (v15)
+var SLA_QC2_HANDOVER_SEC = 1800;       // Must enter QC2 >= 30m before Deadline
+var WARN_QC2_HANDOVER_SEC = 3600;      // Open task with < 60m to Deadline -> At Risk
+var SLA_QC2_CTRL_SEC = 1800;           // Quality Controller must finish QC < 30m
+var WARN_QC2_CTRL_SEC = 1200;          // Live in QC2 20m-30m -> At Risk
+var QC_SKIPPED_SEC_PER_PHOTO = 12.0;   // < 12.0s / photo active QC -> QC Skipped alert
+var DEV_TARGET_PCT = 1.75;             // AI56 Deviation target <= 1.75%
+var DEV_WARN_MAX_PCT = 3.0;            // > 3.0% Red, 1.76-3.0% Amber, <= 1.75% Green
+var TEAM_PREFIX_LIST_ = [
+  ['Sky-', 'Sky'], ['STT-', 'Stone'], ['ST-', 'Stone'], ['Stone-', 'Stone'],
+  ['Wa-', 'Water'], ['Wi-', 'Wind'], ['Wo-', 'Wood'], ['SQARD-', 'SQARD'],
+  ['PM-', 'PM'], ['E-', 'Earth'], ['F-', 'Fire'], ['L-', 'Light'], ['M-', 'Metal'], ['C-', 'Coordinator']
+];
+var TEAM_ROSTER_MAP_ = {"stt- nguyen anh tu (ryan) stl qs":"Stone","nguyen anh tu":"Stone","ryan":"Stone","tuna":"Stone","m- danh nghiem quy (peter) so-iii qs ph:5.0 fp:0.0 vi:90 pp:10":"Metal","danh nghiem quy":"Metal","peter":"Metal","quydn":"Metal","m- nguyen the tai (max) tl qs":"Metal","nguyen the tai":"Metal","max":"Metal","taint":"Metal","wi- le nguyen thanh quang (cy) osp-vi*qs":"Wind","le nguyen thanh quang":"Wind","cy":"Wind","quanglnt":"Wind","m- nguyen hoang thai (jacky) os-v qs sc/xo ph:4.5 fp:0.0 vi:120 pp:10.0":"Metal","nguyen hoang thai":"Metal","jacky":"Metal","thainh":"Metal","wa- luu hien quan (oslo) - sc/xo vo-iv qs ph:6 fp:i.t vi:090 pp:010 vs:i.t vr:i.t":"Water","luu hien quan":"Water","oslo":"Water","quanlh":"Water","wo- phung danh binh (ken) tl qs":"Wood","phung danh binh":"Wood","ken":"Wood","binhpd":"Wood","sky- tran thien loc (leo) tl qs":"Sky","tran thien loc":"Sky","leo":"Sky","loctt":"Sky","wo- nguyen phuong thao vy (ivy) os-v qs ph:5.0 fp:0.0 vi:100 pp:0.0":"Wood","nguyen phuong thao vy":"Wood","ivy":"Wood","vynpt":"Wood","wi- nguyen minh quan (justin) - atl":"Wind","nguyen minh quan":"Wind","justin":"Wind","quannm":"Wind","wo- nguyen hien tho (sun) ojs-iv qs ph:5.0 vi:60 pp:0.0":"Wood","nguyen hien tho":"Wood","sun":"Wood","thonh":"Wood","m- le cong duc (andre) sc/xo ojs-iv qs ph:5.0 fp:0.0 vi:0.0 pp:7.0":"Metal","le cong duc":"Metal","andre":"Metal","duclc":"Metal","m- chu van toan (luke) os-v fp:30":"Metal","chu van toan":"Metal","luke":"Metal","toancv":"Metal","f- le tran thanh mai (anita) ojs-iv qs":"Fire","le tran thanh mai":"Fire","anita":"Fire","mailtt":"Fire","wa- vu khuong duy (daniel) atl qs":"Water","vu khuong duy":"Water","daniel":"Water","duyvk":"Water","wi- tran le thai bao (bero) xo ojs-iv qs":"Wind","tran le thai bao":"Wind","bero":"Wind","baotlt":"Wind","e- nguyen dang khoa (toro) vo-iv ph:5  vi:090  pp:8.0":"Earth","nguyen dang khoa":"Earth","toro":"Earth","khoand":"Earth","stt- lu le yen (ashley) so-iii ph:0.0 fp:032 vi:0.0 pp:0.0":"Stone","lu le yen":"Stone","ashley":"Stone","yenll":"Stone","e- dang hoang phuong uyen (eve) vo-iv":"Earth","dang hoang phuong uyen":"Earth","eve":"Earth","uyendhp":"Earth","sky- nguyen xuan hieu osp-vi ph:0.0 fp:40 vi:0.0 pp:15.0":"Sky","nguyen xuan hieu osp vi":"Sky","vinxho":"Sky","m- nguyen ngoc bao chau (jane) ojs-iv ph:6.5 fp:0.0 vi:0.0 pp:7.0":"Metal","nguyen ngoc bao chau":"Metal","jane":"Metal","chaunnb":"Metal","wa- doan the bao (kai) - xo ojs-iv  ph:5.0 fp:0.0 vi:0.0 pp:0.0":"Water","doan the bao":"Water","kai":"Water","baodt":"Water","e- nguyen minh duc (finn)  tl qs":"Earth","nguyen minh duc":"Earth","finn":"Earth","ducnm":"Earth","wo- nguyen chi thang  ojs-iv ph:4 fp:0.0 vi:0.0 pp:7.0":"Wood","nguyen chi thang ojs iv":"Wood","ivncto":"Wood","l- huynh kim thanh (jason) tl qs":"Light","huynh kim thanh":"Light","jason":"Light","thanhhk":"Light","wi- truong anh tuan (haku) so-iii ph:6.1 fp:0.0 vi:0.0 pp:17.0":"Wind","truong anh tuan":"Wind","haku":"Wind","tuanta":"Wind","wi-tran xuan vinh (brian) ojs-iv - sc/xo ph14 fp00 vi00 pp00":"Wind","tran xuan vinh":"Wind","brian":"Wind","vinhtx":"Wind","f- chau thi kim lien (lily) os-v qs xo":"Fire","chau thi kim lien":"Fire","lily":"Fire","lienctk":"Fire","m- vo huynh ngoc (yuu) so-iii ph":"Metal","vo huynh ngoc":"Metal","yuu":"Metal","ngocvh":"Metal","sky- diep tuyen tuyen (mint) ojs-iv qs ph:6 vi:90":"Sky","diep tuyen tuyen":"Sky","mint":"Sky","tuyendt":"Sky","stt- dinh viet ngan (dakota) ojs-iv qs:i.t ph:4.5 fp:00 vi:0.0 pp:0.0":"Stone","dinh viet ngan":"Stone","dakota":"Stone","ngandv":"Stone","wa- tong van thinh (brad) - xo ojs-iv qs ph:4.5 fp:0.0 vi:90 pp:0.0":"Water","tong van thinh":"Water","brad":"Water","thinhtv":"Water","l- nguyen quang ninh (noice) op-ii ph:5.5  pp:30.0":"Light","nguyen quang ninh":"Light","noice":"Light","ninhnq":"Light","e- tong minh tri (tir) os-v qs - sc/xo ph:5.1 fp:0.0 vi:60 pp:15.0":"Earth","tong minh tri":"Earth","tir":"Earth","tritm":"Earth","e- pham khong tu (tinn) qs-v sc/xo":"Earth","pham khong tu":"Earth","tinn":"Earth","tupk":"Earth","m- tran thi thuy vy (iris) so-iii qs ph:4.5 fp:72.0":"Metal","tran thi thuy vy":"Metal","iris":"Metal","vyttt":"Metal","f- pham hoang minh quan (wan) atl qs":"Fire","pham hoang minh quan":"Fire","wan":"Fire","quanphm":"Fire","wi- tran minh khoi (ocean) jo-i ph:9.0 fp:0.0 vi:0.0 pp:0.0":"Wind","tran minh khoi":"Wind","ocean":"Wind","khoitm":"Wind","wi- nguyen tan loi ( loli ) xo so-iii ph:60 fp:0.0 vi:0.0 pp:0.0":"Wind","nguyen tan loi":"Wind","loli":"Wind","loint":"Wind","e- nguyen quoc doan (mervyn) os-v qs - xo":"Earth","nguyen quoc doan":"Earth","mervyn":"Earth","doannq":"Earth","e- diep cam hoa (johnny) so-iii ph:5.6 fp:0.0 vi:0.0 pp:15.0":"Earth","diep cam hoa":"Earth","johnny":"Earth","hoadc":"Earth","f- nguyen nhut hao (shen) xo ojs-iv qs":"Fire","nguyen nhut hao":"Fire","shen":"Fire","haonn":"Fire","f- trinh truong hai (alex) ojs-iv":"Fire","trinh truong hai":"Fire","alex":"Fire","haitt":"Fire","m- trinh kim ngoc (mon) - sc/xo ojs-iv qs ph:5.0":"Metal","trinh kim ngoc":"Metal","mon":"Metal","ngoctk":"Metal","wi- le ha my (finch) ojs-iv qs xo/sc":"Wind","le ha my":"Wind","finch":"Wind","mylh":"Wind","wi- phan le thien an (gray) so-iii ph:12.0 fp:0.0 vi:0.0 pp:0.0":"Wind","phan le thien an":"Wind","gray":"Wind","anplt":"Wind","wi- nguyen tuan huy (henry) so-iii ph:012 fp:0.0 vi:0.0 pp:0.0":"Wind","nguyen tuan huy":"Wind","henry":"Wind","huynt":"Wind","sky- nguyen van truong (felix) so-iii ph:6 vi:60.0 pp:20.0":"Sky","nguyen van truong":"Sky","felix":"Sky","truongnv":"Sky","wi- vo thanh nhan (jo) jo-i.t ph:i.t fp:0.0 vi:0.0 pp:0.0":"Wind","vo thanh nhan":"Wind","jo":"Wind","nhanvt":"Wind","wo- nguyen minh tu (noel) - xo ojs iv qs ph:4.0 vi:i.t":"Wood","nguyen minh tu":"Wood","noel":"Wood","tunm":"Wood","wi- bui kien thuc (nick) ojs-iv qs xo ph60 fp00 vi00 pp0.0":"Wind","bui kien thuc":"Wind","nick":"Wind","thucbk":"Wind","wa- duong dai phi (fox)- xo so-iii ph:6 fp:0.0 vi:0.0 pp:0.0":"Water","duong dai phi":"Water","fox":"Water","phidd":"Water","f- tran hoang dat (kelbin) so-iii":"Fire","tran hoang dat":"Fire","kelbin":"Fire","datth":"Fire","wo- vo ngoc quan (kayn) xo ojs-iv qs ph:4.0 vi:90 pp:8.0 vr:120":"Wood","vo ngoc quan":"Wood","kayn":"Wood","quanvn":"Wood","l- tran le thanh xuan (kieran) - xo/sc so-iii qs  ph:4.2 i.t pp:0.0":"Light","tran le thanh xuan":"Light","kieran":"Light","xuantlt":"Light","e- tran quang huy (adam tran) xo so-iii qs":"Earth","tran quang huy":"Earth","adam tran":"Earth","huytq":"Earth","wa- tran vinh (rocky) so-iii ph:5.0 fp:0.0 vi:0.0 pp:0.0":"Water","tran vinh":"Water","rocky":"Water","vinht":"Water","wa- nguyen tan nam (basil) so-iii ph:4.6 fp:i.t vi:090 pp:i.t":"Water","nguyen tan nam":"Water","basil":"Water","namnt":"Water","m- nguyen van thiep (low) so-iii qs ph:4.5 fp:0.0 vi:0.0 pp:0.0":"Metal","nguyen van thiep":"Metal","low":"Metal","thiepnv":"Metal","f- dinh thiem thuan (ben ) so-iii":"Fire","dinh thiem thuan":"Fire","ben":"Fire","thuandt":"Fire","wo- nguyen kim hoang nhi so-iii ph:4.3 fp:0.0 vi:0.0 pp:0.0":"Wood","nguyen kim hoang nhi":"Wood","nhinkh":"Wood","f- hang quoc tu (han) so-iii":"Fire","hang quoc tu":"Fire","han":"Fire","tuhq":"Fire","wo- tran thi tuong van (yun) xo so-iii ph:5.0 fp:0.0 vi:090 pp:0.0":"Wood","tran thi tuong van":"Wood","yun":"Wood","vanttt":"Wood","wo- ly chi vinh (zyn) so-iii ph:4.3 pp:8.0":"Wood","ly chi vinh":"Wood","zyn":"Wood","vinhlc":"Wood","m- ma thi nguyet (moon) so-iii ph:5.9 fp:0.0 vi:0.0 pp:0.0":"Metal","ma thi nguyet":"Metal","moon":"Metal","nguyetmt":"Metal","stt- nguyen thanh hoang (aaron) xo so-iii":"Stone","nguyen thanh hoang":"Stone","aaron":"Stone","hoangnt":"Stone","f- tran thi ngoc quynh (jp) so-iii ph:5.0 fp:0.0 vi:0.0 pp:20.0":"Fire","tran thi ngoc quynh":"Fire","jp":"Fire","quynhttn":"Fire","e- hoang xuan long (logan) so-iii":"Earth","hoang xuan long":"Earth","logan":"Earth","longhx":"Earth","wi- nguyen hoang minh (mike) op-ii fp:30":"Wind","nguyen hoang minh":"Wind","mike":"Wind","minhnh":"Wind","f- le anh kiet (kimon) op-ii":"Fire","le anh kiet":"Fire","kimon":"Fire","kietla":"Fire","e- le khang (bean) op-ii fp:30":"Earth","le khang":"Earth","bean":"Earth","khangl":"Earth","wo- bui dinh triet (boi) op-ii ph:4.6 vi:0.0":"Wood","bui dinh triet":"Wood","boi":"Wood","trietbd":"Wood","m- tran thuy lam (lacie) xo op-ii ph:6.3":"Metal","tran thuy lam":"Metal","lacie":"Metal","lamtt":"Metal","e- tran dinh tai (luther) op-ii- ph: 5.0  vi: 90":"Earth","tran dinh tai":"Earth","luther":"Earth","taitd":"Earth","l- tran thi nhat linh (chloe) - op-ii ph:7.2 pp:20.0":"Light","tran thi nhat linh":"Light","chloe":"Light","linhttn":"Light","wi- tran hoang long (august) jo-i.t":"Wind","tran hoang long":"Wind","august":"Wind","longth":"Wind","wo- hong my linh (layla) op-ii ph: 6.4":"Wood","hong my linh":"Wood","layla":"Wood","linhhm":"Wood","m- truong minh phuong (anist) jo-i.t":"Metal","truong minh phuong":"Metal","anist":"Metal","phuongtm":"Metal","m- pham dinh huu (som) jo-i ph:6.0":"Metal","pham dinh huu":"Metal","som":"Metal","huupd":"Metal","wo- tran nguyen gia huy (hiro) jo-i ph:7.7 fp:0 pp:0":"Wood","tran nguyen gia huy":"Wood","hiro":"Wood","huytng":"Wood","wo- ton thi anh truc (tracy) jo-i ph:0.0 fp:040 vi:0.0 pp:0.0 vs:00 vr:00":"Wood","ton thi anh truc":"Wood","tracy":"Wood","tructta":"Wood","m- vo thi ai nhu (kim) jo-i.t":"Metal","vo thi ai nhu":"Metal","kim":"Metal","nhuvta":"Metal","m- nguyen thi huynh nhu (ali) jo-i":"Metal","nguyen thi huynh nhu":"Metal","ali":"Metal","nhunth":"Metal","e- nguyen ngoc hai (hejay) jo-i ph:15":"Earth","nguyen ngoc hai":"Earth","hejay":"Earth","hainn":"Earth","wo- nguyen chau huyen mai (bebe) jo-i ph:12.5":"Wood","nguyen chau huyen mai":"Wood","bebe":"Wood","mainch":"Wood","e- du hoang minh thu (nemo) jo-i ph: 7":"Earth","du hoang minh thu":"Earth","nemo":"Earth","thudhm":"Earth","wi- dang thi hao ( lee) jo-i ph:12.0":"Wind","dang thi hao":"Wind","lee":"Wind","haodt":"Wind","l- duong thi phuong trang (kay) jo-i ph: 13":"Light","duong thi phuong trang":"Light","kay":"Light","trangdtp":"Light","l- vo le thanh nhi (paco) jo-i ph:13.0":"Light","vo le thanh nhi":"Light","paco":"Light","nhivlt":"Light","l- nguyen thi cam tien (tinkerbell) jo-i ph:10":"Light","nguyen thi cam tien":"Sky","tinkerbell":"Light","tienntc":"Sky","f- tran nhat minh (mickey) jo-i":"Fire","tran nhat minh":"Fire","mickey":"Fire","minhtn":"Fire","l- dang anh nhat (david)":"Light","dang anh nhat":"Light","david":"Light","nhatda":"Light","l- ha thanh viet (vincent) jo-i ph:10.0":"Light","ha thanh viet":"Light","vincent":"Light","vietht":"Light","wa- nguyen hoang huy (henness) jo-i ph:5.5 fp:i.t vi:i.t pp:i.t":"Water","nguyen hoang huy":"Water","henness":"Water","huynh":"Water","f- phan duc loc (lucas) jo-i":"Fire","phan duc loc":"Fire","lucas":"Fire","locpd":"Fire","wa- tran thanh tung (persie) jo-i fp:35 vs:180 vr:i.t":"Water","tran thanh tung":"Water","persie":"Water","tungtt":"Water","sky- nguyen thi cam tien (tini) ph:14.3":"Sky","tini":"Sky","sky- lam tuong khai (akai) jo ph:9.1":"Sky","lam tuong khai":"Sky","akai":"Sky","khailt":"Sky","sky- nguyen thanh an (ann) jo ph:12.6":"Sky","nguyen thanh an":"Sky","ann":"Sky","annt":"Sky","sky- pham huy hoang (gunn) ph:10":"Sky","pham huy hoang":"Sky","gunn":"Sky","hoangph":"Sky","stt- phan thi thanh van (vanessa) jo-i ph 10":"Stone","phan thi thanh van":"Stone","vanessa":"Stone","vanptt":"Stone","stt- nguyen trong hieu (scosy) jo-i ph 15":"Stone","nguyen trong hieu":"Stone","scosy":"Stone","hieunt":"Stone","stt- ho thi anh nguyet ( aylen ) jo-i ph 15":"Stone","ho thi anh nguyet":"Stone","aylen":"Stone","nguyethta":"Stone","stt- vo minh hieu (liam) jo-i ph 15":"Stone","vo minh hieu":"Stone","liam":"Stone","hieuvm":"Stone","sky- nguyen chi thong (athur) jo ph:13":"Sky","nguyen chi thong":"Sky","athur":"Sky","thongnc":"Sky","sky- vuong hai tran (irene) jo ph:10":"Sky","vuong hai tran":"Sky","irene":"Sky","tranvh":"Sky","sky- tran quyet chien ( diro ) ph:10.2":"Sky","tran quyet chien":"Sky","diro":"Sky","chientq":"Sky","e- nguyen thanh dat (kine)":"Earth","nguyen thanh dat":"Earth","kine":"Earth","datnt":"Earth","wa- nguyen ha my (kitty)jo-i ph:9.5 pp:i.t":"Water","nguyen ha my":"Water","kitty":"Water","mynh":"Water","wa- tran phuong nhi (kyra) jo-i ph:6.2 pp:i.t":"Water","tran phuong nhi":"Water","kyra":"Water","nhitp":"Water","m- nguyen huynh manh lam (kevin) jo-i ph:i.t":"Metal","nguyen huynh manh lam":"Metal","kevin":"Metal","lamnhm":"Metal","wo- ngo phuoc minh tam (sam) jo-i ph:16":"Wood","ngo phuoc minh tam":"Wood","sam":"Wood","tamnpm":"Wood","wi- nguyen thai son (vince)":"Wind","nguyen thai son":"Wind","vince":"Wind","sonnt":"Wind","l- bui cong phuoc ( destel )":"Light","bui cong phuoc":"Light","destel":"Light","phuocbc":"Light","l- nguyen thanh thanh (yund)":"Light","nguyen thanh thanh":"Light","yund":"Light","thanhnt":"Light","l - nguyen ngoc phuong khanh (kaia)":"Light","nguyen ngoc phuong khanh":"Light","kaia":"Light","khanhnnp":"Light","stt- nguyen huynh kim ngan (weeza)":"Stone","nguyen huynh kim ngan":"Stone","weeza":"Stone","ngannhk":"Stone","stt- phan thi kim yen (luna)":"Stone","phan thi kim yen":"Stone","luna":"Stone","yenptk":"Stone","stt- pham hoai nam (nate)":"Stone","pham hoai nam":"Stone","nate":"Stone","namph":"Stone","sky- nguyen hoang long (toma)":"Sky","nguyen hoang long":"Sky","toma":"Sky","longnh":"Sky","hoang tu (ego)":"PM","hoang tu":"PM"};
+
 // Cols 1-23 are 100% backward-compatible with v1-v7; Cols 24-56 store ALL operational SOP fields + raw catch-all JSON!
 var CORE_READ_COLS = 23;
 var ISSUE_HEADERS = [
@@ -600,7 +615,11 @@ function handleNoActionUpdate_(params) {
   if (!metric || !caseId) {
     return { ok: false, error: 'Missing metric or case_id' };
   }
-  var allowedMetrics = { client_reply: true, qs_assessment: true, fixing_speed: true };
+  var allowedMetrics = {
+    client_reply: true, qs_assessment: true, fixing_speed: true,
+    qc2_handover: true, qc2_controller: true,
+    team_dev: true, qs_dev: true, client_dev: true, dev_labels: true
+  };
   if (!allowedMetrics[metric] && !/^[a-z0-9_]{2,40}$/.test(metric)) {
     return { ok: false, error: 'Invalid metric: ' + metric };
   }
@@ -1062,17 +1081,52 @@ function readKeyIndex_(sh) {
   return idx;
 }
 
+function sheetCellIso_(val) {
+  if (!val && val !== 0) return '';
+  if (val instanceof Date) return isNaN(val.getTime()) ? '' : val.toISOString();
+  return String(val || '').trim();
+}
+
 function readIssuesMapFromSheet_(sh) {
   var lastRow = sh.getLastRow();
   var map = {};
   if (lastRow < 2) return map;
-  // Read core 23 columns for ultra-fast Andon Board payloads (Cols 24-56 remain stored for future SOPs)
-  var readCols = Math.min(CORE_READ_COLS, Math.max(1, sh.getLastColumn()));
+  var readCols = Math.min(ISSUE_HEADERS.length, Math.max(1, sh.getLastColumn()));
   var rows = sh.getRange(2, 1, lastRow - 1, readCols).getValues();
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i];
     var key = String(r[0] || '').trim();
     if (!key) continue;
+    var respOp = readCols > 26 ? String(r[26] || '').trim() : '';
+    var qcCtrl = readCols > 27 ? String(r[27] || '').trim() : '';
+    var cName = readCols > 31 ? String(r[31] || '').trim() : '';
+    var compName = readCols > 32 ? String(r[32] || '').trim() : '';
+    var tgtTime = readCols > 37 ? sheetCellIso_(r[37]) : '';
+    var timeSpent = (readCols > 40 && r[40] !== '' && r[40] !== null) ? Number(r[40]) : null;
+    var rejNo = (readCols > 45 && r[45] !== '' && r[45] !== null) ? Number(r[45]) : null;
+    var cppStr = readCols > 46 ? String(r[46] || '').trim() : '';
+    var oppStr = readCols > 47 ? String(r[47] || '').trim() : '';
+    var outPhoto = (readCols > 48 && r[48] !== '' && r[48] !== null) ? Number(r[48]) : null;
+    var creditsNum = (readCols > 50 && r[50] !== '' && r[50] !== null) ? Number(r[50]) : null;
+    var cppNumFallback = null;
+    var basicLegacy = null;
+    var hdrLegacy = null;
+    var creditLegacy = null;
+    if (readCols > 55 && r[55] && (!respOp || !cppStr || !outPhoto || !compName)) {
+      var extraF = safeJson_(r[55], null);
+      if (extraF) {
+        if (!respOp && extraF.customfield_15302) respOp = String(extraF.customfield_15302 || '').trim();
+        if (extraF.customfield_15101 !== undefined && extraF.customfield_15101 !== null && extraF.customfield_15101 !== '') {
+          cppNumFallback = Number(extraF.customfield_15101);
+        }
+        if (!compName && extraF.customfield_12000) compName = String(extraF.customfield_12000 || '').trim();
+        if (!outPhoto && extraF.customfield_15313) outPhoto = Number(extraF.customfield_15313);
+        if (extraF.customfield_15310) basicLegacy = Number(extraF.customfield_15310);
+        if (extraF.customfield_11501 && !basicLegacy) basicLegacy = Number(extraF.customfield_11501);
+        if (extraF.customfield_15311) hdrLegacy = Number(extraF.customfield_15311);
+        if (extraF.customfield_15312) creditLegacy = Number(extraF.customfield_15312);
+      }
+    }
     map[key] = {
       _rowNum: i + 2,
       key: key,
@@ -1085,19 +1139,31 @@ function readIssuesMapFromSheet_(sh) {
       assessment_points: String(r[7] || ''),
       labels: String(r[8] || ''),
       assignee: String(r[9] || ''),
-      created_utc: String(r[10] || ''),
-      updated_utc: String(r[11] || ''),
-      resolved_utc: String(r[12] || ''),
-      deadline: String(r[13] || ''),
+      created_utc: sheetCellIso_(r[10]),
+      updated_utc: sheetCellIso_(r[11]),
+      resolved_utc: sheetCellIso_(r[12]),
+      deadline: sheetCellIso_(r[13]),
       local_storage: String(r[14] || ''),
-      output_basic: r[15] === '' || r[15] === null ? null : Number(r[15]),
-      output_hdr: r[16] === '' || r[16] === null ? null : Number(r[16]),
-      output_credit: r[17] === '' || r[17] === null ? null : Number(r[17]),
+      output_basic: r[15] === '' || r[15] === null ? basicLegacy : Number(r[15]),
+      output_hdr: r[16] === '' || r[16] === null ? hdrLegacy : Number(r[16]),
+      output_credit: r[17] === '' || r[17] === null ? creditLegacy : Number(r[17]),
       linked_keys_json: String(r[18] || '[]'),
       comments_json: String(r[19] || '[]'),
       history_json: String(r[20] || '[]'),
       description: String(r[21] || ''),
-      synced_utc: String(r[22] || '')
+      synced_utc: sheetCellIso_(r[22]),
+      responsible_operator: respOp,
+      quality_controller: qcCtrl,
+      client_name: cName,
+      company: compName,
+      target_time: tgtTime,
+      timespent_sec: isNaN(timeSpent) ? null : timeSpent,
+      reject_no: isNaN(rejNo) ? null : rejNo,
+      cpp: cppStr,
+      cpp_num_fallback: (cppNumFallback !== null && !isNaN(cppNumFallback)) ? cppNumFallback : null,
+      opp: oppStr,
+      output_photo: (outPhoto !== null && !isNaN(outPhoto)) ? outPhoto : null,
+      credits: (creditsNum !== null && !isNaN(creditsNum)) ? creditsNum : null
     };
   }
   return map;
@@ -1331,6 +1397,7 @@ function fmtDateTz_(dt, tz, pattern) {
 
 function parseIsoDate_(isoStr) {
   if (!isoStr) return null;
+  if (isoStr instanceof Date) return isNaN(isoStr.getTime()) ? null : isoStr;
   var s = String(isoStr).trim();
   if (!s) return null;
   // Normalize Jira +0100 / +0200 -> +01:00
@@ -2827,6 +2894,281 @@ function isRangeCovered_(startVn, endVn) {
 // ============================================================================
 // METRICS ENGINE (4 Bounded Buckets + Closed-No-Reply + Photo-Only Fixing)
 // ============================================================================
+
+// ============================================================================
+// AI56 WORKFLOW SOP & QUALITY DEVIATION EVALUATORS (VN TIME UTC+7)
+// ============================================================================
+function extractCorePersonName_(nameStr) {
+  if (!nameStr) return '';
+  var s = String(nameStr).trim();
+  if (!s || /^(unassigned|unassigned qc|none|nan|unknown)$/i.test(s)) return '';
+  var m = s.match(/([A-Za-zÀ-ỹ\s]+\([A-Za-z0-9_\-\s]+\))/);
+  if (m) {
+    return m[1].replace(/^[A-Za-z]{1,5}\s*[-–]\s*/, '').trim().toLowerCase();
+  }
+  var cleaned = s.replace(/^[A-Za-z]{1,5}\s*[-–]\s*/, '').trim();
+  cleaned = cleaned.replace(/\s+(?:OS-[A-Za-z0-9]+|QS|SC\/XO|SO-[A-Za-z0-9]+|CO|\*CO|ph:.*)$/i, '').trim();
+  cleaned = cleaned.replace(/\s+ph:\d+.*$/i, '').trim();
+  return cleaned.toLowerCase();
+}
+
+function cleanOperatorShortName_(rawName) {
+  if (!rawName) return 'Unknown';
+  var s = String(rawName).trim();
+  for (var i = 0; i < TEAM_PREFIX_LIST_.length; i++) {
+    var p = TEAM_PREFIX_LIST_[i][0];
+    if (s.indexOf(p) === 0) { s = s.slice(p.length).trim(); break; }
+  }
+  s = s.replace(/\s*[\-–]?\s*(JO-[IVX]+|SO-[IVX]+|XO|OJS-[IVX]+|OS-[IVX]+|OP-[IVX]+|OSP-[IVX]+|VO-[IVX]+|STL\s*QS|ATL\s*QS|TL\s*QS|SC\/XO|OP|QS|SC|ph:?\s*[\d\.]+.*)$/ig, '').trim();
+  return s || String(rawName).trim();
+}
+
+function resolveProductionTeam_(opName, qcName, summaryStr) {
+  var opS = String(opName || '').trim();
+  var qcS = String(qcName || '').trim();
+  var sumS = String(summaryStr || '').trim();
+  if (opS.toLowerCase().indexOf('hoang tu') >= 0 || qcS.toLowerCase().indexOf('hoang tu') >= 0) return 'PM';
+  if (opS) {
+    for (var i = 0; i < TEAM_PREFIX_LIST_.length; i++) {
+      if (opS.indexOf(TEAM_PREFIX_LIST_[i][0]) === 0) return TEAM_PREFIX_LIST_[i][1];
+    }
+    var opLow = opS.toLowerCase();
+    if (TEAM_ROSTER_MAP_[opLow]) return TEAM_ROSTER_MAP_[opLow];
+    var cleanLow = cleanOperatorShortName_(opS).toLowerCase();
+    if (TEAM_ROSTER_MAP_[cleanLow]) return TEAM_ROSTER_MAP_[cleanLow];
+    var coreLow = extractCorePersonName_(opS);
+    if (coreLow && TEAM_ROSTER_MAP_[coreLow]) return TEAM_ROSTER_MAP_[coreLow];
+  }
+  if (sumS) {
+    for (var j = 0; j < TEAM_PREFIX_LIST_.length; j++) {
+      var pref = TEAM_PREFIX_LIST_[j][0];
+      if (sumS.indexOf(pref) === 0 || sumS.indexOf(' ' + pref) >= 0) return TEAM_PREFIX_LIST_[j][1];
+    }
+  }
+  return 'Other';
+}
+
+function parseCppFloat_(cppRaw, cppNumFallback) {
+  if (cppRaw !== undefined && cppRaw !== null && String(cppRaw).trim() !== '') {
+    var s = String(cppRaw).trim();
+    var m = s.match(/(-?\d+(?:\.\d+)?)/);
+    if (m) {
+      var f = parseFloat(m[1]);
+      if (!isNaN(f)) return f;
+    }
+  }
+  if (cppNumFallback !== undefined && cppNumFallback !== null && !isNaN(cppNumFallback)) {
+    return Number(cppNumFallback);
+  }
+  return null;
+}
+
+function sumSubtaskPhotos_(subRec) {
+  var outP = (subRec.output_photo !== null && subRec.output_photo !== undefined && !isNaN(subRec.output_photo)) ? Number(subRec.output_photo) : 0;
+  if (outP > 0) return outP;
+  var b = Number(subRec.output_basic || 0) || 0;
+  var h = Number(subRec.output_hdr || 0) || 0;
+  var c = Number(subRec.output_credit || 0) || 0;
+  var tot = b + h + c;
+  return tot > 0 ? tot : 0;
+}
+
+function resolveMainClientName_(m) {
+  var cands = [m.client_tag, m.client_name, m.company];
+  for (var i = 0; i < cands.length; i++) {
+    var v = String(cands[i] || '').trim();
+    if (v && !/^(none|nan|other|null|—|-)$/i.test(v)) return v;
+  }
+  return 'Other';
+}
+
+function isMainAssessmentDeviation_(assessStr) {
+  var low = String(assessStr || '').toLowerCase();
+  if (!low) return false;
+  var parts = low.split(',');
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i].trim() === 'deviation') return true;
+  }
+  return low.indexOf('correction a') >= 0 || low.indexOf('yes,deviation') >= 0;
+}
+
+function isMainAssessmentBorderline_(assessStr) {
+  var low = String(assessStr || '').toLowerCase();
+  return low.indexOf('borderline') >= 0 || low.indexOf('correction') >= 0;
+}
+
+function fmtSignedLead_(gapSec) {
+  if (gapSec === null || gapSec === undefined || isNaN(gapSec)) return '—';
+  if (gapSec >= 0) return fmtDuration_(gapSec) + ' early';
+  return fmtDuration_(Math.abs(gapSec)) + ' late';
+}
+
+function analyzeSubtaskForAi56_(sObj, refNow) {
+  var refMs = refNow.getTime();
+  var hist = sObj.history || [];
+  var dlDt = parseIsoDate_(sObj.deadline) || parseIsoDate_(sObj.target_time);
+  var crDt = parseIsoDate_(sObj.created_utc);
+  var resDt = parseIsoDate_(sObj.resolved_utc);
+  var crVn = crDt ? fmtDualTimes_(crDt).vn : '';
+  var dlVn = dlDt ? fmtDualTimes_(dlDt).vn : '';
+  var resVn = resDt ? fmtDualTimes_(resDt).vn : '';
+
+  var opRaw = String(sObj.responsible_operator || '').trim();
+  var qcRaw = String(sObj.quality_controller || '').trim();
+  var team = resolveProductionTeam_(opRaw, qcRaw, sObj.summary || '');
+  var photosTot = sumSubtaskPhotos_(sObj);
+  var cppVal = parseCppFloat_(sObj.cpp, sObj.cpp_num_fallback);
+  var isCppDev = (cppVal !== null && cppVal < 0);
+
+  var statusEvs = [];
+  var prioEvs = [];
+  for (var hi = 0; hi < hist.length; hi++) {
+    var ev = hist[hi];
+    var fLow = String(ev.field || '').toLowerCase();
+    var eDt = parseIsoDate_(ev.at_utc);
+    if (!eDt) continue;
+    if (fLow === 'status') {
+      statusEvs.push({ dt: eDt, ms: eDt.getTime(), vn: ev.at_vn || fmtDualTimes_(eDt).vn, author: String(ev.author || ''), from: String(ev.from || ''), to: String(ev.to || '') });
+    } else if (fLow === 'priority') {
+      prioEvs.push({ dt: eDt, ms: eDt.getTime(), vn: ev.at_vn || fmtDualTimes_(eDt).vn, author: String(ev.author || ''), from: String(ev.from || ''), to: String(ev.to || '') });
+    }
+  }
+
+  var firstQc2Dt = null;
+  var firstQc2Vn = '';
+  var lastQc2Dt = null;
+  var lastQc2Vn = '';
+  var currQc2Start = null;
+  var currQc2Vn = '';
+  var qc2Rounds = [];
+  var totalQc2Sec = 0;
+  var totalActiveQcSec = 0;
+  var totalQueueWaitSec = 0;
+  var maxRoundSec = 0;
+  var rejCount = 0;
+  var botRe = /(Jira Misc Workflow|Automation for Jira|mr Sysbot)/i;
+
+  for (var si = 0; si < statusEvs.length; si++) {
+    var sev = statusEvs[si];
+    if (sev.to === 'Quality Control 2') {
+      if (!firstQc2Dt) { firstQc2Dt = sev.dt; firstQc2Vn = sev.vn; }
+      lastQc2Dt = sev.dt; lastQc2Vn = sev.vn;
+      currQc2Start = sev;
+      currQc2Vn = sev.vn;
+    } else if (sev.from === 'Quality Control 2' && currQc2Start) {
+      var dur = Math.max(0, (sev.ms - currQc2Start.ms) / 1000);
+      var isRej = /^(Rejected|In Progress|Correction|Amendment|Pending Action|Pending Scheduling|Scheduled for Production)$/i.test(sev.to);
+      if (isRej) rejCount++;
+
+      var qcStartMs = null;
+      var qcStartAuth = '';
+      for (var pi = 0; pi < prioEvs.length; pi++) {
+        var pev = prioEvs[pi];
+        if (pev.ms >= currQc2Start.ms && pev.ms <= sev.ms) {
+          if (pev.from.toLowerCase() === 'blocker' && pev.to.toLowerCase() !== 'blocker') {
+            qcStartMs = pev.ms; qcStartAuth = pev.author; break;
+          } else if (pev.to.toLowerCase() !== 'blocker' && qcStartMs === null) {
+            qcStartMs = pev.ms; qcStartAuth = pev.author;
+          }
+        }
+      }
+      var qWait = qcStartMs !== null ? Math.max(0, (qcStartMs - currQc2Start.ms) / 1000) : dur;
+      var aQc = qcStartMs !== null ? Math.max(0, (sev.ms - qcStartMs) / 1000) : 0;
+      var insp = qcStartAuth || sev.author;
+      if (!qcRaw && insp && !botRe.test(insp)) qcRaw = insp;
+
+      totalQc2Sec += dur;
+      totalActiveQcSec += aQc;
+      totalQueueWaitSec += qWait;
+      if (dur > maxRoundSec) maxRoundSec = dur;
+      qc2Rounds.push({
+        n: qc2Rounds.length + 1,
+        start_vn: currQc2Vn,
+        end_vn: sev.vn,
+        dur_sec: Math.round(dur),
+        active_sec: Math.round(aQc),
+        wait_sec: Math.round(qWait),
+        to: sev.to,
+        rejected: isRej,
+        inspector: insp
+      });
+      currQc2Start = null;
+    }
+  }
+
+  var curStatus = String(sObj.status || '');
+  var isInQc2Now = (curStatus === 'Quality Control 2');
+  var liveQc2Sec = 0;
+  var liveActiveQcSec = 0;
+  var liveQueueWaitSec = 0;
+  if (isInQc2Now && currQc2Start) {
+    lastQc2Dt = currQc2Start.dt;
+    lastQc2Vn = currQc2Vn;
+    liveQc2Sec = Math.max(0, (refMs - currQc2Start.ms) / 1000);
+    var liveStartMs = null;
+    for (var pi2 = 0; pi2 < prioEvs.length; pi2++) {
+      var pev2 = prioEvs[pi2];
+      if (pev2.ms >= currQc2Start.ms && pev2.to.toLowerCase() !== 'blocker') {
+        liveStartMs = pev2.ms;
+        if (!qcRaw && pev2.author && !botRe.test(pev2.author)) qcRaw = pev2.author;
+        break;
+      }
+    }
+    if (liveStartMs !== null) {
+      liveQueueWaitSec = Math.max(0, (liveStartMs - currQc2Start.ms) / 1000);
+      liveActiveQcSec = Math.max(0, (refMs - liveStartMs) / 1000);
+    } else {
+      liveQueueWaitSec = liveQc2Sec;
+    }
+  }
+
+  var effQc2Sec = Math.max(maxRoundSec, totalQc2Sec, liveQc2Sec);
+  var effActiveSec = totalActiveQcSec + liveActiveQcSec;
+  var effWaitSec = totalQueueWaitSec + liveQueueWaitSec;
+  var secPerPhoto = (photosTot > 0 && effActiveSec > 0) ? (Math.round((effActiveSec / photosTot) * 10) / 10) : (photosTot > 0 && qc2Rounds.length > 0 && effActiveSec === 0 ? 0 : null);
+  var isSkipped12s = (photosTot > 0 && qc2Rounds.length > 0 && secPerPhoto !== null && secPerPhoto < QC_SKIPPED_SEC_PER_PHOTO);
+  var dlGapSec = (dlDt && firstQc2Dt) ? ((dlDt.getTime() - firstQc2Dt.getTime()) / 1000) : null;
+  var dlRemSec = (!firstQc2Dt && dlDt && !/^(Closed|Done|Resolved|Cancelled)$/i.test(curStatus)) ? ((dlDt.getTime() - refMs) / 1000) : null;
+  var rejectTotal = Math.max(rejCount, Number(sObj.reject_no || 0) || 0);
+
+  return {
+    dlDt: dlDt, dlVn: dlVn, crDt: crDt, crVn: crVn, resVn: resVn,
+    opRaw: opRaw, opClean: opRaw ? cleanOperatorShortName_(opRaw) : 'Unassigned',
+    qcRaw: qcRaw, qcClean: qcRaw ? cleanOperatorShortName_(qcRaw) : 'Unassigned',
+    team: team, photosTot: photosTot, cppVal: cppVal, isCppDev: isCppDev,
+    firstQc2Dt: firstQc2Dt, firstQc2Vn: firstQc2Vn,
+    lastQc2Dt: lastQc2Dt, lastQc2Vn: lastQc2Vn,
+    isInQc2Now: isInQc2Now,
+    liveQc2StartUtc: (isInQc2Now && currQc2Start) ? currQc2Start.dt.toISOString() : '',
+    effQc2Sec: Math.round(effQc2Sec * 10) / 10,
+    effActiveSec: Math.round(effActiveSec * 10) / 10,
+    effWaitSec: Math.round(effWaitSec * 10) / 10,
+    secPerPhoto: secPerPhoto,
+    isSkipped12s: isSkipped12s,
+    dlGapSec: dlGapSec !== null ? Math.round(dlGapSec * 10) / 10 : null,
+    dlRemSec: dlRemSec !== null ? Math.round(dlRemSec * 10) / 10 : null,
+    dlUtc: dlDt ? dlDt.toISOString() : '',
+    rejectTotal: rejectTotal,
+    qc2Rounds: qc2Rounds
+  };
+}
+
+function devRateToHealth_(devPct) {
+  if (devPct <= DEV_TARGET_PCT) {
+    return Math.round(90 + (1 - devPct / Math.max(0.01, DEV_TARGET_PCT)) * 10);
+  }
+  if (devPct <= DEV_WARN_MAX_PCT) {
+    var r = (devPct - DEV_TARGET_PCT) / (DEV_WARN_MAX_PCT - DEV_TARGET_PCT);
+    return Math.round(89 - r * 9);
+  }
+  var s = Math.min(1, (devPct - DEV_WARN_MAX_PCT) / 5.0);
+  return Math.round(75 - s * 55);
+}
+
+function devRateLight_(devPct) {
+  return devPct <= DEV_TARGET_PCT ? 'green' : (devPct <= DEV_WARN_MAX_PCT ? 'amber' : 'red');
+}
+
 function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   var cfg = getConfig_();
   var period = resolvePeriodDates_(mode, startArg, endArg);
@@ -3333,7 +3675,258 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     }
   }
 
-  // Aggregate Cards
+  // =========================================================================
+  // Evaluate AI56 Subtask Cards (04 QC2 Handover, 05 QC Ctrl, 06 Team Dev, 07 QS Dev)
+  // Evaluate AI56 Main Task Cards (08 Client Dev, 09 Dev Labels) — ALL VN TIME!
+  // =========================================================================
+  var todayVnStr = fmtDateTz_(refNow, 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd');
+  var includesTodayVn = (period.start <= todayVnStr && todayVnStr <= period.end);
+  var mainByKey = {};
+  for (var mbi = 0; mbi < mainRows.length; mbi++) mainByKey[mainRows[mbi].key] = mainRows[mbi];
+
+  var subtaskCases = [];
+  var subKeysList = Object.keys(subMap);
+  for (var si2 = 0; si2 < subKeysList.length; si2++) {
+    var sk2 = subKeysList[si2];
+    var subR = subMap[sk2];
+    if (/^Cancelled$/i.test(subR.status || '')) continue;
+    var az = analyzeSubtaskForAi56_(subR, refNow);
+
+    var parentKey = '';
+    var parentMain = null;
+    for (var lki = 0; lki < subR.linked_keys.length; lki++) {
+      var lkCandidate = subR.linked_keys[lki];
+      if (lkCandidate.indexOf('IN-') !== 0) {
+        parentKey = lkCandidate;
+        parentMain = mainByKey[lkCandidate] || null;
+        break;
+      }
+    }
+
+    var crDateVn = az.crVn ? az.crVn.slice(0, 10) : '';
+    var dlDateVn = az.dlVn ? az.dlVn.slice(0, 10) : '';
+    var fqDateVn = az.firstQc2Vn ? az.firstQc2Vn.slice(0, 10) : '';
+    var lqDateVn = az.lastQc2Vn ? az.lastQc2Vn.slice(0, 10) : '';
+    var inCreated = (crDateVn >= period.start && crDateVn <= period.end);
+    var isClosedSub = /^(Closed|Done|Resolved)$/i.test(subR.status || '');
+
+    // Card 04: QC2 Handover SOP (>= 30m before Deadline)
+    var bDl = 'none', dlDone = false, dlNoActReason = '', dlNoActNote = '', dlNoActAt = '', dlPrevB = '', dlPrevFmt = '';
+    var inDlWindow = !!az.dlDt && (
+      (dlDateVn >= period.start && dlDateVn <= period.end) ||
+      (fqDateVn && fqDateVn >= period.start && fqDateVn <= period.end)
+    );
+    if (inDlWindow) {
+      if (az.firstQc2Dt) {
+        dlDone = true;
+        bDl = (az.dlGapSec !== null && az.dlGapSec >= SLA_QC2_HANDOVER_SEC) ? 'within' : 'over';
+      } else if (isClosedSub) {
+        dlDone = true;
+        bDl = 'over';
+      } else if (az.dlRemSec !== null) {
+        if (az.dlRemSec < SLA_QC2_HANDOVER_SEC) bDl = 'over';
+        else if (az.dlRemSec < WARN_QC2_HANDOVER_SEC) bDl = 'warning';
+        else bDl = 'ongoing';
+      }
+      var ovDl = noActionMap['qc2_handover::' + sk2];
+      if (ovDl && bDl !== 'none') {
+        dlPrevB = bDl;
+        dlPrevFmt = ovDl.prev_fmt || (az.dlGapSec !== null ? fmtSignedLead_(az.dlGapSec) : 'Not in QC2');
+        bDl = 'no_action'; dlNoActReason = 'manual'; dlNoActNote = ovDl.reason_note || ''; dlNoActAt = ovDl.marked_at_vn || '';
+      }
+    }
+
+    // Card 05: Quality Controller SOP (Finish QC < 30m)
+    var bCtrl = 'none', ctrlDone = false, ctrlNoActReason = '', ctrlNoActNote = '', ctrlNoActAt = '', ctrlPrevB = '', ctrlPrevFmt = '';
+    var hasQc2Activity = (az.qc2Rounds.length > 0 || az.isInQc2Now);
+    var ctrlAnchorDate = lqDateVn || fqDateVn || crDateVn;
+    var inCtrlWindow = hasQc2Activity && (
+      (ctrlAnchorDate >= period.start && ctrlAnchorDate <= period.end) ||
+      (az.isInQc2Now && includesTodayVn)
+    );
+    if (inCtrlWindow) {
+      if (az.isInQc2Now) {
+        ctrlDone = false;
+        if (az.effQc2Sec > SLA_QC2_CTRL_SEC) bCtrl = 'over';
+        else if (az.effQc2Sec >= WARN_QC2_CTRL_SEC) bCtrl = 'warning';
+        else bCtrl = 'ongoing';
+      } else {
+        ctrlDone = true;
+        bCtrl = (az.effQc2Sec > SLA_QC2_CTRL_SEC) ? 'over' : 'within';
+      }
+      var ovCtrl = noActionMap['qc2_controller::' + sk2];
+      if (ovCtrl && bCtrl !== 'none') {
+        ctrlPrevB = bCtrl;
+        ctrlPrevFmt = ovCtrl.prev_fmt || fmtDuration_(az.effQc2Sec);
+        bCtrl = 'no_action'; ctrlNoActReason = 'manual'; ctrlNoActNote = ovCtrl.reason_note || ''; ctrlNoActAt = ovCtrl.marked_at_vn || '';
+      }
+    }
+
+    // Card 06: Team Deviation (IN-* created in period VN with Responsible Operator)
+    var bTeam = 'none', teamNoActReason = '', teamNoActNote = '', teamNoActAt = '', teamPrevB = '', teamPrevFmt = '';
+    if (inCreated && az.opRaw) {
+      if (az.isCppDev) bTeam = 'over';
+      else if (az.rejectTotal > 0 || /for review/i.test(subR.status || '')) bTeam = 'warning';
+      else if (isClosedSub || az.qc2Rounds.length > 0 || az.cppVal !== null) bTeam = 'within';
+      else bTeam = 'ongoing';
+      var ovTeam = noActionMap['team_dev::' + sk2];
+      if (ovTeam) {
+        teamPrevB = bTeam; teamPrevFmt = ovTeam.prev_fmt || (az.cppVal !== null ? ('CPP ' + az.cppVal) : subR.status);
+        bTeam = 'no_action'; teamNoActReason = 'manual'; teamNoActNote = ovTeam.reason_note || ''; teamNoActAt = ovTeam.marked_at_vn || '';
+      }
+    }
+
+    // Card 07: QS Deviation (IN-* created in period VN with Quality Controller)
+    var bQsDev = 'none', qsdNoActReason = '', qsdNoActNote = '', qsdNoActAt = '', qsdPrevB = '', qsdPrevFmt = '';
+    if (inCreated && az.qcRaw) {
+      if (az.isCppDev) bQsDev = 'over';
+      else if (az.isSkipped12s || az.rejectTotal > 0) bQsDev = 'warning';
+      else if (isClosedSub || az.qc2Rounds.length > 0) bQsDev = 'within';
+      else bQsDev = 'ongoing';
+      var ovQsDev = noActionMap['qs_dev::' + sk2];
+      if (ovQsDev) {
+        qsdPrevB = bQsDev; qsdPrevFmt = ovQsDev.prev_fmt || (az.cppVal !== null ? ('CPP ' + az.cppVal) : subR.status);
+        bQsDev = 'no_action'; qsdNoActReason = 'manual'; qsdNoActNote = ovQsDev.reason_note || ''; qsdNoActAt = ovQsDev.marked_at_vn || '';
+      }
+    }
+
+    if (bDl === 'none' && bCtrl === 'none' && bTeam === 'none' && bQsDev === 'none') continue;
+
+    var clientDisplay = String(subR.client_tag || (parentMain && resolveMainClientName_(parentMain)) || subR.client_name || '—').trim() || '—';
+    var isFlagged = (bDl === 'over' || bDl === 'warning' || bDl === 'ongoing' || bDl === 'no_action' ||
+                     bCtrl === 'over' || bCtrl === 'warning' || bCtrl === 'ongoing' || bCtrl === 'no_action' ||
+                     bTeam === 'over' || bTeam === 'warning' || bTeam === 'no_action' ||
+                     bQsDev === 'over' || bQsDev === 'warning' || bQsDev === 'no_action');
+
+    subtaskCases.push({
+      case_id: sk2,
+      subtask_id: sk2,
+      task_id: parentKey || sk2,
+      jira_url: cfg.baseUrl + '/browse/' + (parentKey || sk2),
+      subtask_url: cfg.baseUrl + '/browse/' + sk2,
+      summary: isFlagged ? String(subR.summary || '').slice(0, 140) : String(subR.summary || '').slice(0, 75),
+      status: subR.status || '',
+      client_tag: clientDisplay,
+      labels: subR.labels || '',
+      operator: az.opClean,
+      operator_raw: isFlagged ? az.opRaw : '',
+      team: az.team,
+      quality_controller: az.qcClean,
+      qc_raw: isFlagged ? az.qcRaw : '',
+      cpp: az.cppVal,
+      opp: subR.opp || '',
+      is_cpp_dev: az.isCppDev,
+      photos_total: az.photosTot,
+      reject_count: az.rejectTotal,
+      created_date_vn: crDateVn,
+      created_vn: az.crVn,
+      resolved_vn: az.resVn,
+      deadline_vn: az.dlVn,
+      deadline_utc: az.dlUtc,
+      first_qc2_vn: az.firstQc2Vn,
+      last_qc2_vn: az.lastQc2Vn,
+      is_in_qc2_now: az.isInQc2Now,
+      live_qc2_start_utc: az.liveQc2StartUtc,
+      qc2_dl_done: dlDone,
+      qc2_dl_gap_sec: az.dlGapSec,
+      qc2_dl_rem_sec: az.dlRemSec,
+      qc2_dl_fmt: bDl === 'no_action' ? 'No Action' : (az.firstQc2Dt ? fmtSignedLead_(az.dlGapSec) : (az.dlRemSec !== null ? (az.dlRemSec >= 0 ? (fmtDuration_(az.dlRemSec) + ' to DL') : ('Late ' + fmtDuration_(Math.abs(az.dlRemSec)))) : 'No QC2')),
+      qc2_dl_bucket: bDl,
+      qc2_dl_no_action_reason: dlNoActReason, qc2_dl_no_action_note: dlNoActNote, qc2_dl_no_action_at_vn: dlNoActAt,
+      qc2_dl_prev_bucket: dlPrevB, qc2_dl_prev_fmt: dlPrevFmt,
+      qc2_ctrl_done: ctrlDone,
+      qc2_ctrl_sec: az.effQc2Sec,
+      qc2_ctrl_fmt: bCtrl === 'no_action' ? 'No Action' : (az.effQc2Sec > 0 ? fmtDuration_(az.effQc2Sec) : '0s'),
+      qc2_active_sec: az.effActiveSec,
+      qc2_active_fmt: az.effActiveSec > 0 ? fmtDuration_(az.effActiveSec) : '0s',
+      qc2_wait_sec: az.effWaitSec,
+      qc2_wait_fmt: az.effWaitSec > 0 ? fmtDuration_(az.effWaitSec) : '0s',
+      qc2_sec_per_photo: az.secPerPhoto,
+      qc2_skipped_12s: az.isSkipped12s,
+      qc2_rounds_count: az.qc2Rounds.length,
+      qc2_rounds: isFlagged ? az.qc2Rounds : [],
+      qc2_ctrl_bucket: bCtrl,
+      qc2_ctrl_no_action_reason: ctrlNoActReason, qc2_ctrl_no_action_note: ctrlNoActNote, qc2_ctrl_no_action_at_vn: ctrlNoActAt,
+      qc2_ctrl_prev_bucket: ctrlPrevB, qc2_ctrl_prev_fmt: ctrlPrevFmt,
+      team_dev_bucket: bTeam,
+      team_dev_no_action_reason: teamNoActReason, team_dev_no_action_note: teamNoActNote, team_dev_no_action_at_vn: teamNoActAt,
+      team_dev_prev_bucket: teamPrevB, team_dev_prev_fmt: teamPrevFmt,
+      qs_dev_bucket: bQsDev,
+      qs_dev_no_action_reason: qsdNoActReason, qs_dev_no_action_note: qsdNoActNote, qs_dev_no_action_at_vn: qsdNoActAt,
+      qs_dev_prev_bucket: qsdPrevB, qs_dev_prev_fmt: qsdPrevFmt
+    });
+  }
+
+  // Main Task Deviation Cards (08 Client Deviation, 09 Deviation Labels) — VN created date
+  var mainCases = [];
+  for (var mi2 = 0; mi2 < mainRows.length; mi2++) {
+    var m2 = mainRows[mi2];
+    if (/^Cancelled$/i.test(m2.status || '')) continue;
+    var mCrDt = parseIsoDate_(m2.created_utc);
+    var mCrVn = mCrDt ? fmtDualTimes_(mCrDt).vn : '';
+    var mCrDate = mCrVn ? mCrVn.slice(0, 10) : '';
+    if (!(period.start <= mCrDate && mCrDate <= period.end)) continue;
+
+    var clientNm = resolveMainClientName_(m2);
+    var isDevM = isMainAssessmentDeviation_(m2.assessment_points);
+    var isBordM = !isDevM && isMainAssessmentBorderline_(m2.assessment_points);
+    var isClosedM = /^(Closed|Done|Resolved)$/i.test(m2.status || '');
+    var rawLbls = String(m2.labels || '').split(',').map(function(x) { return x.trim(); }).filter(function(x) { return !!x; });
+
+    var bCli = isDevM ? 'over' : (isBordM ? 'warning' : ((isClosedM || m2.assessment_points) ? 'within' : 'ongoing'));
+    var cliNoActReason = '', cliNoActNote = '', cliNoActAt = '', cliPrevB = '', cliPrevFmt = '';
+    var ovCli = noActionMap['client_dev::' + m2.key];
+    if (ovCli) {
+      cliPrevB = bCli; cliPrevFmt = ovCli.prev_fmt || (isDevM ? 'Deviation' : (m2.assessment_points || m2.status));
+      bCli = 'no_action'; cliNoActReason = 'manual'; cliNoActNote = ovCli.reason_note || ''; cliNoActAt = ovCli.marked_at_vn || '';
+    }
+
+    var bLbl = isDevM ? (rawLbls.length ? 'over' : 'warning') : ((isClosedM || m2.assessment_points) ? 'within' : 'ongoing');
+    var lblNoActReason = '', lblNoActNote = '', lblNoActAt = '', lblPrevB = '', lblPrevFmt = '';
+    var ovLbl = noActionMap['dev_labels::' + m2.key];
+    if (ovLbl) {
+      lblPrevB = bLbl; lblPrevFmt = ovLbl.prev_fmt || (rawLbls.join(', ') || 'No label');
+      bLbl = 'no_action'; lblNoActReason = 'manual'; lblNoActNote = ovLbl.reason_note || ''; lblNoActAt = ovLbl.marked_at_vn || '';
+    }
+
+    var linkSubKeys = (m2.linked_keys || []).filter(function(lk) { return lk.indexOf('IN-') === 0; });
+    var linkedTeam = '', linkedOp = '', linkedQs = '';
+    if (linkSubKeys.length && subMap[linkSubKeys[0]]) {
+      var lsR = subMap[linkSubKeys[0]];
+      linkedOp = lsR.responsible_operator ? cleanOperatorShortName_(lsR.responsible_operator) : '';
+      linkedQs = lsR.quality_controller ? cleanOperatorShortName_(lsR.quality_controller) : '';
+      linkedTeam = resolveProductionTeam_(lsR.responsible_operator, lsR.quality_controller, lsR.summary);
+    }
+
+    var mFlag = (bCli === 'over' || bCli === 'warning' || bCli === 'no_action' || bLbl === 'over' || bLbl === 'warning' || bLbl === 'no_action');
+    mainCases.push({
+      case_id: m2.key,
+      task_id: m2.key,
+      subtask_id: linkSubKeys[0] || '—',
+      jira_url: cfg.baseUrl + '/browse/' + m2.key,
+      subtask_url: linkSubKeys[0] ? (cfg.baseUrl + '/browse/' + linkSubKeys[0]) : '',
+      summary: mFlag ? String(m2.summary || '').slice(0, 140) : String(m2.summary || '').slice(0, 75),
+      status: m2.status || '',
+      client_tag: clientNm,
+      assessment_points: m2.assessment_points || 'Unassessed',
+      labels: m2.labels || '',
+      labels_arr: rawLbls,
+      is_deviation: isDevM,
+      team: linkedTeam,
+      operator: linkedOp,
+      quality_controller: linkedQs,
+      created_date_vn: mCrDate,
+      created_vn: mCrVn,
+      client_dev_bucket: bCli,
+      client_dev_no_action_reason: cliNoActReason, client_dev_no_action_note: cliNoActNote, client_dev_no_action_at_vn: cliNoActAt,
+      client_dev_prev_bucket: cliPrevB, client_dev_prev_fmt: cliPrevFmt,
+      label_dev_bucket: bLbl,
+      label_dev_no_action_reason: lblNoActReason, label_dev_no_action_note: lblNoActNote, label_dev_no_action_at_vn: lblNoActAt,
+      label_dev_prev_bucket: lblPrevB, label_dev_prev_fmt: lblPrevFmt
+    });
+  }
+
+  // Aggregate Cards (01-09)
   var countB = function(arr, field, b) {
     var nCnt = 0;
     for (var x = 0; x < arr.length; x++) if (arr[x][field] === b) nCnt++;
@@ -3382,9 +3975,161 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   var fOpenBreach = fixingRecords.filter(function(c) { return c.fix_bucket === 'over' && !c.fix_done; }).length;
   var fPL = calcPctLight(fWithin, fOver, fOpenBreach);
 
+  // 04 QC2 Handover SOP
+  var dlCases = subtaskCases.filter(function(c) { return c.qc2_dl_bucket !== 'none'; });
+  var dlOver = countB(dlCases, 'qc2_dl_bucket', 'over');
+  var dlWarn = countB(dlCases, 'qc2_dl_bucket', 'warning');
+  var dlWithin = countB(dlCases, 'qc2_dl_bucket', 'within');
+  var dlOngoing = countB(dlCases, 'qc2_dl_bucket', 'ongoing');
+  var dlNoAct = countB(dlCases, 'qc2_dl_bucket', 'no_action');
+  var dlDoneVals = dlCases.filter(function(c) { return c.qc2_dl_done && (c.qc2_dl_bucket === 'over' || c.qc2_dl_bucket === 'within') && c.qc2_dl_gap_sec !== null; }).map(function(c) { return c.qc2_dl_gap_sec; });
+  var dlAvg = avgVals(dlDoneVals);
+  var dlOpenBreach = dlCases.filter(function(c) { return c.qc2_dl_bucket === 'over' && !c.qc2_dl_done; }).length;
+  var dlPL = calcPctLight(dlWithin, dlOver, dlOpenBreach);
+  var dlTeamMap = {};
+  for (var dti = 0; dti < dlCases.length; dti++) {
+    var dtc = dlCases[dti];
+    if (dtc.qc2_dl_bucket === 'no_action') continue;
+    var tmK = dtc.team || 'Other';
+    if (!dlTeamMap[tmK]) dlTeamMap[tmK] = { key: tmK, label: tmK, total: 0, bad: 0, warn: 0 };
+    dlTeamMap[tmK].total++;
+    if (dtc.qc2_dl_bucket === 'over') dlTeamMap[tmK].bad++;
+    if (dtc.qc2_dl_bucket === 'warning') dlTeamMap[tmK].warn++;
+  }
+  var dlBreakdown = Object.keys(dlTeamMap).map(function(k) { return dlTeamMap[k]; }).sort(function(a, b) { return (b.bad - a.bad) || (b.warn - a.warn) || (b.total - a.total); });
+
+  // 05 Quality Controller SOP
+  var ctCases = subtaskCases.filter(function(c) { return c.qc2_ctrl_bucket !== 'none'; });
+  var ctOver = countB(ctCases, 'qc2_ctrl_bucket', 'over');
+  var ctWarn = countB(ctCases, 'qc2_ctrl_bucket', 'warning');
+  var ctWithin = countB(ctCases, 'qc2_ctrl_bucket', 'within');
+  var ctOngoing = countB(ctCases, 'qc2_ctrl_bucket', 'ongoing');
+  var ctNoAct = countB(ctCases, 'qc2_ctrl_bucket', 'no_action');
+  var ctDoneVals = ctCases.filter(function(c) { return c.qc2_ctrl_done && (c.qc2_ctrl_bucket === 'over' || c.qc2_ctrl_bucket === 'within') && c.qc2_ctrl_sec > 0; }).map(function(c) { return c.qc2_ctrl_sec; });
+  var ctAvg = avgVals(ctDoneVals);
+  var ctOpenBreach = ctCases.filter(function(c) { return c.qc2_ctrl_bucket === 'over' && !c.qc2_ctrl_done; }).length;
+  var ctSkipped = ctCases.filter(function(c) { return c.qc2_ctrl_bucket !== 'no_action' && c.qc2_skipped_12s; }).length;
+  var ctPL = calcPctLight(ctWithin, ctOver, ctOpenBreach);
+  var ctQsMap = {};
+  for (var cti = 0; cti < ctCases.length; cti++) {
+    var ctc = ctCases[cti];
+    if (ctc.qc2_ctrl_bucket === 'no_action') continue;
+    var qk = ctc.quality_controller || 'Unassigned';
+    if (!ctQsMap[qk]) ctQsMap[qk] = { key: qk, label: qk, team: ctc.team, total: 0, bad: 0, skipped: 0, sum_sec: 0, done_cnt: 0 };
+    ctQsMap[qk].total++;
+    if (ctc.qc2_ctrl_bucket === 'over') ctQsMap[qk].bad++;
+    if (ctc.qc2_skipped_12s) ctQsMap[qk].skipped++;
+    if (ctc.qc2_ctrl_done && ctc.qc2_ctrl_sec > 0) { ctQsMap[qk].sum_sec += ctc.qc2_ctrl_sec; ctQsMap[qk].done_cnt++; }
+  }
+  var ctBreakdown = Object.keys(ctQsMap).map(function(k) {
+    var x = ctQsMap[k];
+    x.avg_fmt = x.done_cnt ? fmtDuration_(x.sum_sec / x.done_cnt) : '—';
+    return x;
+  }).sort(function(a, b) { return (b.bad - a.bad) || (b.skipped - a.skipped) || (b.total - a.total); });
+
+  // 06 Team Deviation
+  var tdCases = subtaskCases.filter(function(c) { return c.team_dev_bucket !== 'none'; });
+  var tdOver = countB(tdCases, 'team_dev_bucket', 'over');
+  var tdWarn = countB(tdCases, 'team_dev_bucket', 'warning');
+  var tdWithin = countB(tdCases, 'team_dev_bucket', 'within');
+  var tdOngoing = countB(tdCases, 'team_dev_bucket', 'ongoing');
+  var tdNoAct = countB(tdCases, 'team_dev_bucket', 'no_action');
+  var tdActiveTotal = tdOver + tdWarn + tdWithin + tdOngoing;
+  var tdPct = tdActiveTotal > 0 ? Math.round((tdOver / tdActiveTotal) * 1000) / 10 : 0;
+  var tdMap = {};
+  for (var tdi = 0; tdi < tdCases.length; tdi++) {
+    var tdc = tdCases[tdi];
+    if (tdc.team_dev_bucket === 'no_action') continue;
+    var tmk = tdc.team || 'Other';
+    if (!tdMap[tmk]) tdMap[tmk] = { key: tmk, label: tmk, total: 0, dev: 0, warn: 0 };
+    tdMap[tmk].total++;
+    if (tdc.team_dev_bucket === 'over') tdMap[tmk].dev++;
+    if (tdc.team_dev_bucket === 'warning') tdMap[tmk].warn++;
+  }
+  var tdBreakdown = Object.keys(tdMap).map(function(k) {
+    var x = tdMap[k];
+    x.rate = x.total > 0 ? Math.round((x.dev / x.total) * 1000) / 10 : 0;
+    return x;
+  }).sort(function(a, b) { return (b.rate - a.rate) || (b.dev - a.dev) || (b.total - a.total); });
+  var tdTop = tdBreakdown.length && tdBreakdown[0].dev > 0 ? (tdBreakdown[0].label + ': ' + tdBreakdown[0].rate + '%') : '0% Dev';
+
+  // 07 QS Deviation
+  var qdCases = subtaskCases.filter(function(c) { return c.qs_dev_bucket !== 'none'; });
+  var qdOver = countB(qdCases, 'qs_dev_bucket', 'over');
+  var qdWarn = countB(qdCases, 'qs_dev_bucket', 'warning');
+  var qdWithin = countB(qdCases, 'qs_dev_bucket', 'within');
+  var qdOngoing = countB(qdCases, 'qs_dev_bucket', 'ongoing');
+  var qdNoAct = countB(qdCases, 'qs_dev_bucket', 'no_action');
+  var qdActiveTotal = qdOver + qdWarn + qdWithin + qdOngoing;
+  var qdPct = qdActiveTotal > 0 ? Math.round((qdOver / qdActiveTotal) * 1000) / 10 : 0;
+  var qdMap = {};
+  for (var qdi = 0; qdi < qdCases.length; qdi++) {
+    var qdc = qdCases[qdi];
+    if (qdc.qs_dev_bucket === 'no_action') continue;
+    var qsk = qdc.quality_controller || 'Unassigned';
+    if (!qdMap[qsk]) qdMap[qsk] = { key: qsk, label: qsk, team: qdc.team, total: 0, dev: 0, skipped: 0 };
+    qdMap[qsk].total++;
+    if (qdc.qs_dev_bucket === 'over') qdMap[qsk].dev++;
+    if (qdc.qc2_skipped_12s) qdMap[qsk].skipped++;
+  }
+  var qdBreakdown = Object.keys(qdMap).map(function(k) {
+    var x = qdMap[k];
+    x.rate = x.total > 0 ? Math.round((x.dev / x.total) * 1000) / 10 : 0;
+    return x;
+  }).sort(function(a, b) { return (b.dev - a.dev) || (b.rate - a.rate) || (b.skipped - a.skipped) || (b.total - a.total); });
+  var qdTop = qdBreakdown.length && qdBreakdown[0].dev > 0 ? (qdBreakdown[0].label + ': ' + qdBreakdown[0].dev + '/' + qdBreakdown[0].total) : '0% Dev';
+
+  // 08 Client Deviation
+  var cdOver = countB(mainCases, 'client_dev_bucket', 'over');
+  var cdWarn = countB(mainCases, 'client_dev_bucket', 'warning');
+  var cdWithin = countB(mainCases, 'client_dev_bucket', 'within');
+  var cdOngoing = countB(mainCases, 'client_dev_bucket', 'ongoing');
+  var cdNoAct = countB(mainCases, 'client_dev_bucket', 'no_action');
+  var cdActiveTotal = cdOver + cdWarn + cdWithin + cdOngoing;
+  var cdPct = cdActiveTotal > 0 ? Math.round((cdOver / cdActiveTotal) * 1000) / 10 : 0;
+  var cdMap = {};
+  for (var cdi = 0; cdi < mainCases.length; cdi++) {
+    var cdc = mainCases[cdi];
+    if (cdc.client_dev_bucket === 'no_action') continue;
+    var clk = cdc.client_tag || 'Other';
+    if (!cdMap[clk]) cdMap[clk] = { key: clk, label: clk, total: 0, dev: 0 };
+    cdMap[clk].total++;
+    if (cdc.client_dev_bucket === 'over') cdMap[clk].dev++;
+  }
+  var cdBreakdown = Object.keys(cdMap).map(function(k) {
+    var x = cdMap[k];
+    x.rate = x.total > 0 ? Math.round((x.dev / x.total) * 1000) / 10 : 0;
+    return x;
+  }).sort(function(a, b) { return (b.dev - a.dev) || (b.rate - a.rate) || (b.total - a.total); });
+  var cdTop = cdBreakdown.length && cdBreakdown[0].dev > 0 ? (cdBreakdown[0].label + ' (' + cdBreakdown[0].dev + ')') : '0 Dev';
+
+  // 09 Deviation Labels
+  var ldOver = countB(mainCases, 'label_dev_bucket', 'over');
+  var ldWarn = countB(mainCases, 'label_dev_bucket', 'warning');
+  var ldWithin = countB(mainCases, 'label_dev_bucket', 'within');
+  var ldOngoing = countB(mainCases, 'label_dev_bucket', 'ongoing');
+  var ldNoAct = countB(mainCases, 'label_dev_bucket', 'no_action');
+  var ldActiveTotal = ldOver + ldWarn + ldWithin + ldOngoing;
+  var ldDevTotal = ldOver + ldWarn;
+  var ldPct = ldActiveTotal > 0 ? Math.round((ldDevTotal / ldActiveTotal) * 1000) / 10 : 0;
+  var ldMap = {};
+  for (var ldi = 0; ldi < mainCases.length; ldi++) {
+    var ldc = mainCases[ldi];
+    if (ldc.label_dev_bucket !== 'over' && ldc.label_dev_bucket !== 'warning') continue;
+    var lblList = (ldc.labels_arr && ldc.labels_arr.length) ? ldc.labels_arr : ['(No Label)'];
+    for (var li2 = 0; li2 < lblList.length; li2++) {
+      var lk2 = lblList[li2];
+      if (!ldMap[lk2]) ldMap[lk2] = { key: lk2, label: lk2, dev: 0, total: 0 };
+      ldMap[lk2].dev++;
+      ldMap[lk2].total++;
+    }
+  }
+  var ldBreakdown = Object.keys(ldMap).map(function(k) { return ldMap[k]; }).sort(function(a, b) { return (b.dev - a.dev) || a.label.localeCompare(b.label); });
+  var ldTop = ldBreakdown.length ? (ldBreakdown[0].label + ' (' + ldBreakdown[0].dev + ')') : '0 Labels';
+
   var cards = [
     {
-      id: 'client_reply', title: 'Client Comment Reply', target_label: '< 30 min',
+      id: 'client_reply', group: 'sop', title: 'Client Comment Reply', target_label: '< 30 min',
       sla_sec: SLA_CLIENT_REPLY_SEC, warn_sec: WARN_CLIENT_REPLY_SEC, unit: '',
       avg_sec: rAvg !== null ? Math.round(rAvg * 10) / 10 : null,
       avg_fmt: rAvg !== null ? fmtDuration_(rAvg) : 'No replies yet',
@@ -3396,7 +4141,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       subtitle: 'Avg of ' + rDoneVals.length + ' replied comments'
     },
     {
-      id: 'qs_assessment', title: 'QS Assessment Table', target_label: '< 10 min',
+      id: 'qs_assessment', group: 'sop', title: 'QS Assessment Table', target_label: '< 10 min',
       sla_sec: SLA_QS_TABLE_SEC, warn_sec: WARN_QS_TABLE_SEC, unit: '',
       avg_sec: qAvg !== null ? Math.round(qAvg * 10) / 10 : null,
       avg_fmt: qAvg !== null ? fmtDuration_(qAvg) : 'No tables yet',
@@ -3408,7 +4153,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       subtitle: 'Avg of ' + qDoneVals.length + ' logged assessment tables'
     },
     {
-      id: 'fixing_speed', title: 'Fixing Speed', target_label: '< 7 min / out',
+      id: 'fixing_speed', group: 'sop', title: 'Fixing Speed', target_label: '< 7 min / out',
       sla_sec: SLA_FIXING_SPEED_SEC, warn_sec: WARN_FIXING_SPEED_SEC, unit: '/out',
       avg_sec: fAvg !== null ? Math.round(fAvg * 10) / 10 : null,
       avg_fmt: fAvg !== null ? (fmtDuration_(fAvg) + '/o') : 'No closed fix',
@@ -3418,6 +4163,81 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       no_action_count: fNoAction, ongoing_breach: fOpenBreach,
       total_count: fOver + fWarn + fWithin + fOngoing,
       subtitle: 'Avg per output (' + fDoneVals.length + ' closed subtasks)'
+    },
+    {
+      id: 'qc2_handover', group: 'sop', title: 'QC2 Handover SOP', target_label: '≥ 30m before DL',
+      sla_sec: SLA_QC2_HANDOVER_SEC, warn_sec: WARN_QC2_HANDOVER_SEC, unit: '',
+      avg_sec: dlAvg !== null ? Math.round(dlAvg * 10) / 10 : null,
+      avg_fmt: dlAvg !== null ? fmtSignedLead_(dlAvg) : 'No handovers',
+      compliance_pct: dlPL.pct, light: dlPL.light,
+      over_label: '< 30m', warning_label: 'At Risk (30–60m to DL)', within_label: '≥ 30m', ongoing_label: 'WIP',
+      over_count: dlOver, warning_count: dlWarn, within_count: dlWithin, ongoing_count: dlOngoing,
+      no_action_count: dlNoAct, ongoing_breach: dlOpenBreach,
+      total_count: dlOver + dlWarn + dlWithin + dlOngoing,
+      subtitle: dlDoneVals.length + ' QC2 handovers',
+      breakdown_type: 'team', breakdown: dlBreakdown
+    },
+    {
+      id: 'qc2_controller', group: 'sop', title: 'Quality Controller SOP', target_label: '< 30 min',
+      sla_sec: SLA_QC2_CTRL_SEC, warn_sec: WARN_QC2_CTRL_SEC, unit: '',
+      avg_sec: ctAvg !== null ? Math.round(ctAvg * 10) / 10 : null,
+      avg_fmt: ctAvg !== null ? fmtDuration_(ctAvg) : 'No finished QC2',
+      compliance_pct: ctPL.pct, light: ctPL.light,
+      over_label: '> 30m', warning_label: 'At Risk (20–30m)', within_label: '≤ 30m', ongoing_label: 'In QC2',
+      over_count: ctOver, warning_count: ctWarn, within_count: ctWithin, ongoing_count: ctOngoing,
+      no_action_count: ctNoAct, ongoing_breach: ctOpenBreach,
+      total_count: ctOver + ctWarn + ctWithin + ctOngoing,
+      skipped_count: ctSkipped,
+      subtitle: ctDoneVals.length + ' QC2 · ' + ctSkipped + ' skipped',
+      breakdown_type: 'qs', breakdown: ctBreakdown
+    },
+    {
+      id: 'team_dev', group: 'deviation', title: 'Team Deviation', target_label: '≤ 1.75%',
+      target_pct: DEV_TARGET_PCT, dev_pct: tdPct, health_score: devRateToHealth_(tdPct),
+      compliance_pct: tdPct, light: devRateLight_(tdPct),
+      avg_fmt: tdOver + '/' + tdActiveTotal,
+      over_label: 'Dev', warning_label: 'Rework / For review', within_label: 'Clean', ongoing_label: 'Open',
+      over_count: tdOver, warning_count: tdWarn, within_count: tdWithin, ongoing_count: tdOngoing,
+      no_action_count: tdNoAct, ongoing_breach: 0,
+      total_count: tdActiveTotal,
+      subtitle: tdTop,
+      breakdown_type: 'team', breakdown: tdBreakdown
+    },
+    {
+      id: 'qs_dev', group: 'deviation', title: 'QS Deviation', target_label: '≤ 1.75%',
+      target_pct: DEV_TARGET_PCT, dev_pct: qdPct, health_score: devRateToHealth_(qdPct),
+      compliance_pct: qdPct, light: devRateLight_(qdPct),
+      avg_fmt: qdOver + '/' + qdActiveTotal,
+      over_label: 'Dev', warning_label: 'Skip <12s / Rej', within_label: 'Clean', ongoing_label: 'Open',
+      over_count: qdOver, warning_count: qdWarn, within_count: qdWithin, ongoing_count: qdOngoing,
+      no_action_count: qdNoAct, ongoing_breach: 0,
+      total_count: qdActiveTotal,
+      subtitle: qdTop,
+      breakdown_type: 'qs', breakdown: qdBreakdown
+    },
+    {
+      id: 'client_dev', group: 'deviation', title: 'Client Deviation', target_label: '≤ 1.75%',
+      target_pct: DEV_TARGET_PCT, dev_pct: cdPct, health_score: devRateToHealth_(cdPct),
+      compliance_pct: cdPct, light: devRateLight_(cdPct),
+      avg_fmt: cdOver + '/' + cdActiveTotal,
+      over_label: 'Dev', warning_label: 'Borderline', within_label: 'Clean', ongoing_label: 'Open',
+      over_count: cdOver, warning_count: cdWarn, within_count: cdWithin, ongoing_count: cdOngoing,
+      no_action_count: cdNoAct, ongoing_breach: 0,
+      total_count: cdActiveTotal,
+      subtitle: cdTop,
+      breakdown_type: 'client', breakdown: cdBreakdown
+    },
+    {
+      id: 'dev_labels', group: 'deviation', title: 'Deviation Labels', target_label: '≤ 1.75%',
+      target_pct: DEV_TARGET_PCT, dev_pct: ldPct, health_score: devRateToHealth_(ldPct),
+      compliance_pct: ldPct, light: devRateLight_(ldPct),
+      avg_fmt: ldDevTotal + '/' + ldActiveTotal,
+      over_label: 'Labeled', warning_label: 'No Label', within_label: 'Clean', ongoing_label: 'Open',
+      over_count: ldOver, warning_count: ldWarn, within_count: ldWithin, ongoing_count: ldOngoing,
+      no_action_count: ldNoAct, ongoing_breach: 0,
+      total_count: ldActiveTotal,
+      subtitle: ldTop,
+      breakdown_type: 'label', breakdown: ldBreakdown
     }
   ];
 
@@ -3435,7 +4255,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     }
   }
 
-  // Slim large Month/Custom payloads (>60 cases) so they fit Google RAM cache (7x smaller! Dossier lazy-loads on click)
+  // Slim large Month/Custom payloads (>60 cases) so they fit Google RAM cache (Dossier lazy-loads on click)
   if (mergedList.length > 60) {
     for (var sl = 0; sl < mergedList.length; sl++) {
       delete mergedList[sl].all_comments;
@@ -3461,7 +4281,9 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     },
     quota: readTodayQuotaSummary_(meta),
     cards: cards,
-    cases: mergedList
+    cases: mergedList,
+    subtask_cases: subtaskCases,
+    main_cases: mainCases
   };
 }
 
