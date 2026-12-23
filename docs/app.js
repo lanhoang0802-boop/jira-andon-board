@@ -1293,60 +1293,48 @@ function buildSingleOverviewCardHtml(card, idx) {
 function renderOverviewCards() {
   const cards = STATE.payload?.cards || [];
   const grid = document.getElementById('cardsGrid');
-  const sopCards = cards.filter(c => c.group !== 'deviation');
-  const devCards = cards.filter(c => c.group === 'deviation');
+  grid.classList.remove('has-sections');
 
-  if (devCards.length > 0) {
-    grid.classList.add('has-sections');
-    grid.innerHTML = `
-      <div class="andon-sec-group">
-        <div class="andon-sec-head">
-          <span>⏱️ Workflow &amp; Speed SOPs (Vietnam Time)</span>
-          <span class="andon-sec-sub">Target: &lt;30m Reply · &lt;10m QS · &lt;7m/o Fix · ≥30m pre-DL QC2 · &lt;30m Finish QC</span>
-        </div>
-        <div class="cards-grid cards-grid-5">
-          ${sopCards.map((c, i) => buildSingleOverviewCardHtml(c, i)).join('')}
-        </div>
-      </div>
-      <div class="andon-sec-group">
-        <div class="andon-sec-head">
-          <span>🛡️ Quality &amp; Deviation Gates (AI56 Target ≤ 1.75% · Vietnam Time)</span>
-          <span class="andon-sec-sub">Green ≤ 1.75% · Yellow 1.76–3.00% · Red &gt; 3.00% · Click any card for Breakdown</span>
-        </div>
-        <div class="cards-grid cards-grid-4">
-          ${devCards.map((c, i) => buildSingleOverviewCardHtml(c, sopCards.length + i)).join('')}
-        </div>
-      </div>
-    `;
-  } else {
-    grid.classList.remove('has-sections');
-    const cardsHtml = cards.map((c, i) => buildSingleOverviewCardHtml(c, i)).join('');
-    const standbyHtml = cards.length === 3
-      ? `
-        <article class="metric-card is-standby" title="Reserved slot for the next KPI you decide to track">
-          <div class="kc-left">
-            <h2 class="mc-title"><span class="mc-slot">04</span> Next KPI Slot</h2>
-            <div class="kc-pct-row">
-              <span class="mc-pct-val">—</span>
-              <span class="mc-target">Standby</span>
-            </div>
-          </div>
-          <div class="kc-right">
-            <div class="kc-avg-row">
-              <div class="mc-avg-val">—</div>
-              <div class="mc-avg-sub">Ready</div>
-            </div>
-            <div class="tri-tray is-standby-tray">
-              <div class="tri-sq is-off-sq"><b>—</b></div>
-              <div class="tri-sq is-off-sq"><b>—</b></div>
-              <div class="tri-sq is-off-sq"><b>—</b></div>
-              <div class="tri-sq is-off-sq"><b>—</b></div>
-            </div>
-          </div>
-        </article>`
-      : '';
-    grid.innerHTML = cardsHtml + standbyHtml;
+  // Safeguard: compute qc2_handover average cleanly if backend payload had null from closed-without-QC2 items
+  const dlCard = cards.find(c => c.id === 'qc2_handover');
+  if (dlCard && dlCard.avg_sec == null && Array.isArray(STATE.payload?.subtask_cases)) {
+    const gaps = STATE.payload.subtask_cases
+      .filter(x => x.qc2_dl_done && ['over', 'within'].includes(normNoActionBucket(x.qc2_dl_bucket)) && typeof x.qc2_dl_gap_sec === 'number' && !isNaN(x.qc2_dl_gap_sec))
+      .map(x => x.qc2_dl_gap_sec);
+    if (gaps.length) {
+      const avgG = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+      dlCard.avg_sec = Math.round(avgG * 10) / 10;
+      dlCard.avg_fmt = avgG >= 0 ? `${fmtSec(avgG)} early` : `${fmtSec(Math.abs(avgG))} late`;
+    }
   }
+
+  grid.classList.toggle('has-9', cards.length >= 7);
+  const cardsHtml = cards.map((c, i) => buildSingleOverviewCardHtml(c, i)).join('');
+  const standbyHtml = cards.length === 3
+    ? `
+      <article class="metric-card is-standby" title="Reserved slot for the next KPI you decide to track">
+        <div class="kc-left">
+          <h2 class="mc-title"><span class="mc-slot">04</span> Next KPI Slot</h2>
+          <div class="kc-pct-row">
+            <span class="mc-pct-val">—</span>
+            <span class="mc-target">Standby</span>
+          </div>
+        </div>
+        <div class="kc-right">
+          <div class="kc-avg-row">
+            <div class="mc-avg-val">—</div>
+            <div class="mc-avg-sub">Ready</div>
+          </div>
+          <div class="tri-tray is-standby-tray">
+            <div class="tri-sq is-off-sq"><b>—</b></div>
+            <div class="tri-sq is-off-sq"><b>—</b></div>
+            <div class="tri-sq is-off-sq"><b>—</b></div>
+            <div class="tri-sq is-off-sq"><b>—</b></div>
+          </div>
+        </div>
+      </article>`
+    : '';
+  grid.innerHTML = cardsHtml + standbyHtml;
 
   bindOverviewCardPeekHandlers();
   requestAnimationFrame(fitOverviewAvgTexts);

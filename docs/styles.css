@@ -2942,60 +2942,20 @@ body::after {
 }
 
 /* ==========================================================================
-   9-CARD TWO-SECTION OVERVIEW + BREAKDOWN PILLS + QC2 / DEVIATION CARDS
+   SYMMETRICAL 3x3 9-CARD OVERVIEW + BREAKDOWN PILLS + QC2 / DEVIATION CARDS
    ========================================================================== */
-#cardsGrid.has-sections {
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
+.cards-grid.has-9 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
 }
-.andon-sec-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.andon-sec-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  color: var(--muted);
-  padding: 2px 2px 0;
-}
-.andon-sec-sub {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  font-weight: 700;
-  text-transform: none;
-  letter-spacing: 0;
-  color: var(--text-2);
-}
-.cards-grid-5 {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-}
-.cards-grid-4 {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-@media (max-width: 1500px) {
-  .cards-grid-5 {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-@media (max-width: 1240px) {
-  .cards-grid-5,
-  .cards-grid-4 {
+@media (max-width: 1080px) {
+  .cards-grid.has-9 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
 }
 @media (max-width: 767px) {
-  .cards-grid-5,
-  .cards-grid-4 {
+  .cards-grid.has-9 {
     grid-template-columns: 1fr;
     gap: 9px;
   }

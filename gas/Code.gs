@@ -3976,7 +3976,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   var dlWithin = countB(dlCases, 'qc2_dl_bucket', 'within');
   var dlOngoing = countB(dlCases, 'qc2_dl_bucket', 'ongoing');
   var dlNoAct = countB(dlCases, 'qc2_dl_bucket', 'no_action');
-  var dlDoneVals = dlCases.filter(function(c) { return c.qc2_dl_done && (c.qc2_dl_bucket === 'over' || c.qc2_dl_bucket === 'within') && c.qc2_dl_gap_sec !== null; }).map(function(c) { return c.qc2_dl_gap_sec; });
+  var dlDoneVals = dlCases.filter(function(c) { return c.qc2_dl_done && (c.qc2_dl_bucket === 'over' || c.qc2_dl_bucket === 'within') && typeof c.qc2_dl_gap_sec === 'number' && !isNaN(c.qc2_dl_gap_sec); }).map(function(c) { return c.qc2_dl_gap_sec; });
   var dlAvg = avgVals(dlDoneVals);
   var dlOpenBreach = dlCases.filter(function(c) { return c.qc2_dl_bucket === 'over' && !c.qc2_dl_done; }).length;
   var dlPL = calcPctLight(dlWithin, dlOver, dlOpenBreach);
