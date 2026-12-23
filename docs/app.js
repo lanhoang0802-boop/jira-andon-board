@@ -1290,6 +1290,60 @@ function buildSingleOverviewCardHtml(card, idx) {
   `;
 }
 
+function chooseBalancedGridLayout(nCards, containerWidth) {
+  const n = Math.max(1, Number(nCards || 0));
+  const vw = window.innerWidth || containerWidth || 1280;
+  if (vw < 768) return { cols: 1, standbyCount: 0 };
+
+  const w = Math.max(480, Number(containerWidth || (Math.min(1440, vw) - 48)));
+  const gap = w <= 1240 ? 10 : 12;
+  const maxAllowedByCount = (n >= 15 && w >= 1340) ? 5 : 4;
+  const minCardW = (n >= 15 && w >= 1340) ? 260 : 275;
+  const fitCols = Math.max(2, Math.min(maxAllowedByCount, Math.floor((w + gap) / (minCardW + gap)), n));
+  const minTry = Math.max(2, (fitCols >= 4 && n >= 9) ? 3 : fitCols - 1);
+
+  for (let c = fitCols; c >= minTry; c--) {
+    if (n % c === 0) return { cols: c, standbyCount: 0 };
+  }
+
+  let chosen = fitCols;
+  let bestStandby = Infinity;
+  for (let c = fitCols; c >= minTry; c--) {
+    const need = (c - (n % c)) % c;
+    if (need < bestStandby) {
+      bestStandby = need;
+      chosen = c;
+    }
+  }
+  return { cols: chosen, standbyCount: bestStandby };
+}
+
+function buildStandbyCardHtml(slotIdx) {
+  const slotNum = String(slotIdx).padStart(2, '0');
+  return `
+    <article class="metric-card is-standby" title="Reserved slot to keep every row aligned">
+      <div class="kc-left">
+        <h2 class="mc-title"><span class="mc-slot">${slotNum}</span> Next KPI Slot</h2>
+        <div class="kc-pct-row">
+          <span class="mc-pct-val">—</span>
+          <span class="mc-target">Standby</span>
+        </div>
+      </div>
+      <div class="kc-right">
+        <div class="kc-avg-row">
+          <div class="mc-avg-val">—</div>
+          <div class="mc-avg-sub">Ready</div>
+        </div>
+        <div class="tri-tray is-standby-tray">
+          <div class="tri-sq is-off-sq"><b>—</b></div>
+          <div class="tri-sq is-off-sq"><b>—</b></div>
+          <div class="tri-sq is-off-sq"><b>—</b></div>
+          <div class="tri-sq is-off-sq"><b>—</b></div>
+        </div>
+      </div>
+    </article>`;
+}
+
 function renderOverviewCards() {
   const cards = STATE.payload?.cards || [];
   const grid = document.getElementById('cardsGrid');
@@ -1308,32 +1362,17 @@ function renderOverviewCards() {
     }
   }
 
+  const chassisW = grid.parentElement ? (grid.parentElement.clientWidth - 28) : (grid.clientWidth || 1200);
+  const layout = chooseBalancedGridLayout(cards.length, chassisW);
+  STATE._lastGridSig = `${cards.length}:${layout.cols}:${layout.standbyCount}`;
+  grid.style.setProperty('--grid-cols', String(layout.cols));
   grid.classList.toggle('has-9', cards.length >= 7);
+
   const cardsHtml = cards.map((c, i) => buildSingleOverviewCardHtml(c, i)).join('');
-  const standbyHtml = cards.length === 3
-    ? `
-      <article class="metric-card is-standby" title="Reserved slot for the next KPI you decide to track">
-        <div class="kc-left">
-          <h2 class="mc-title"><span class="mc-slot">04</span> Next KPI Slot</h2>
-          <div class="kc-pct-row">
-            <span class="mc-pct-val">—</span>
-            <span class="mc-target">Standby</span>
-          </div>
-        </div>
-        <div class="kc-right">
-          <div class="kc-avg-row">
-            <div class="mc-avg-val">—</div>
-            <div class="mc-avg-sub">Ready</div>
-          </div>
-          <div class="tri-tray is-standby-tray">
-            <div class="tri-sq is-off-sq"><b>—</b></div>
-            <div class="tri-sq is-off-sq"><b>—</b></div>
-            <div class="tri-sq is-off-sq"><b>—</b></div>
-            <div class="tri-sq is-off-sq"><b>—</b></div>
-          </div>
-        </div>
-      </article>`
-    : '';
+  let standbyHtml = '';
+  for (let s = 0; s < layout.standbyCount; s++) {
+    standbyHtml += buildStandbyCardHtml(cards.length + s + 1);
+  }
   grid.innerHTML = cardsHtml + standbyHtml;
 
   bindOverviewCardPeekHandlers();
@@ -3283,17 +3322,36 @@ window.addEventListener('hashchange', () => {
   applyRouteFromHash(false);
   updateTopbarDetailsSwap();
 });
+let _gridResizeRaf = 0;
+function onOverviewViewportChange() {
+  if (STATE.payload && STATE.view === 'overview') {
+    const cards = STATE.payload.cards || [];
+    const grid = document.getElementById('cardsGrid');
+    if (grid && cards.length) {
+      const chassisW = grid.parentElement ? (grid.parentElement.clientWidth - 28) : (grid.clientWidth || 1200);
+      const layout = chooseBalancedGridLayout(cards.length, chassisW);
+      const sig = `${cards.length}:${layout.cols}:${layout.standbyCount}`;
+      if (sig !== STATE._lastGridSig) {
+        renderOverviewCards();
+        return;
+      }
+    }
+  }
+  fitOverviewAvgTexts();
+}
+
 window.addEventListener('scroll', updateTopbarDetailsSwap, { passive: true });
 window.addEventListener('resize', () => {
   updateTopbarHeightVar();
   updateTopbarDetailsSwap();
-  fitOverviewAvgTexts();
+  if (_gridResizeRaf) cancelAnimationFrame(_gridResizeRaf);
+  _gridResizeRaf = requestAnimationFrame(onOverviewViewportChange);
 });
 if (typeof ResizeObserver !== 'undefined') {
   const tbEl = document.querySelector('.topbar');
   if (tbEl) new ResizeObserver(updateTopbarHeightVar).observe(tbEl);
   const cardsEl = document.getElementById('cardsGrid');
-  if (cardsEl) new ResizeObserver(() => requestAnimationFrame(fitOverviewAvgTexts)).observe(cardsEl);
+  if (cardsEl) new ResizeObserver(() => requestAnimationFrame(onOverviewViewportChange)).observe(cardsEl);
 }
 
 updateTopbarHeightVar();

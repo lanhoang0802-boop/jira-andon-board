@@ -469,14 +469,14 @@ body::after {
   color: var(--muted);
 }
 
-/* Clean 4-Card Row on Wide Desktop · 2x2 on Laptop/Tablet · 1-Col Minimalist on Mobile */
+/* Dynamic Balanced Grid: every row ALWAYS has exact `--grid-cols` equal-width cards */
 .cards-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--grid-cols, 3), minmax(0, 1fr));
   gap: 12px;
 }
 @media (max-width: 1240px) {
-  .cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+  .cards-grid { gap: 10px; }
 }
 
 /* Sample 9 (LJKIR): 50/50 Dual-Tone Block + Tactile PBT Mechanical Keycaps (~88% filled!) */
@@ -2942,24 +2942,8 @@ body::after {
 }
 
 /* ==========================================================================
-   SYMMETRICAL 3x3 9-CARD OVERVIEW + BREAKDOWN PILLS + QC2 / DEVIATION CARDS
+   BREAKDOWN PILLS + QC2 / DEVIATION CARDS
    ========================================================================== */
-.cards-grid.has-9 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-@media (max-width: 1080px) {
-  .cards-grid.has-9 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-}
-@media (max-width: 767px) {
-  .cards-grid.has-9 {
-    grid-template-columns: 1fr;
-    gap: 9px;
-  }
-}
 
 .metric-card.is-dev-card .mc-pct-val {
   font-size: clamp(20px, 2.2vw, 26px);
