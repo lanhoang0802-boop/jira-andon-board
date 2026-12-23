@@ -739,11 +739,7 @@ function exportCsv() {
     'Main Task Jira URL', 'Sub-task Jira URL', 'Andon Direct Link'
   ];
 
-  const csvEsc = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
   const lines = [headers.map(csvEsc).join(',')];
-
-  const basePageUrl = `${window.location.origin}${window.location.pathname}`;
-  const periodInfo = STATE.payload?.period || {};
 
   cases.forEach((c, idx) => {
     const lv = liveCaseSeconds(c);
