@@ -700,12 +700,12 @@ body::after {
   white-space: nowrap;
 }
 
-/* Sample 9 Right Block Top: Crisp Monospace Average + Compact Count */
+/* Sample 9 Right Block Top: Crisp Monospace Average + Full Non-Truncated Subtitle */
 .kc-avg-row {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 5px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
   min-width: 0;
   width: 100%;
 }
@@ -722,18 +722,18 @@ body::after {
 }
 .mc-avg-sub {
   font-family: var(--mono);
-  font-size: clamp(8.5px, 0.72vw, 9.5px);
+  font-size: clamp(9px, 0.75vw, 10px);
   font-weight: 800;
   color: var(--muted);
   white-space: nowrap;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
-  text-align: right;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Sample 9 Right Block Bottom: 4 Tactile PBT Mechanical Keycaps (Thick 3D Color-Coded Bottom Edge) */
+/* Sample 9 Right Block Bottom: Tactile PBT Mechanical Keycaps (4 boxes, or 3 when no-ongoing) */
 .tri-tray {
   width: 100%;
   display: grid;
@@ -742,6 +742,9 @@ body::after {
   padding: 0;
   background: transparent;
   border: none;
+}
+.tri-tray.no-ongoing {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .tri-sq {
   display: flex;
@@ -3125,6 +3128,39 @@ body::after {
   font-size: 11.5px;
   color: var(--text-2);
   font-weight: 600;
+}
+.dev-kpi-box.is-drivers {
+  grid-column: 1 / -1;
+}
+.dev-drv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+  margin-top: 6px;
+}
+.dev-drv-row {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+}
+.dev-drv-lbl {
+  font-weight: 800;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.dev-cell-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px 6px;
+  line-height: 1.35;
+}
+@media (max-width: 760px) {
+  .dev-drv-grid { grid-template-columns: 1fr; }
 }
 .dev-nav-tabs {
   display: flex;

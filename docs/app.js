@@ -12,7 +12,7 @@
 const IS_LOCAL_HOST = /^(localhost|127\.0\.0\.1|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|10\.|169\.254\.)/.test(window.location.hostname || '');
 const GAS_URL = (!IS_LOCAL_HOST && window.ANDON_GAS_URL) ? String(window.ANDON_GAS_URL).trim() : '';
 const API_BASE = window.ANDON_API_BASE || '';
-const APP_BUILD = '20261223-cloud39';
+const APP_BUILD = '20261223-cloud40';
 
 const STATE = {
   mode: 'daily',         // daily | week | month | custom
@@ -1136,7 +1136,8 @@ function openMetricDetails(metricId, bucket = 'all', breakdownKey = 'all') {
   STATE.breakdownFilter = breakdownKey || 'all';
   if (metricId === 'quality_deviation') {
     if (bucket === 'over') { STATE.devTab = 'cases'; STATE.devInspectScope = 'main_dev'; }
-    else if (bucket === 'warning') { STATE.devTab = 'cases'; STATE.devInspectScope = 'sub_dev'; }
+    else if (bucket === 'warning') { STATE.devTab = 'cases'; STATE.devInspectScope = 'main_bord'; }
+    else if (bucket === 'within') { STATE.devTab = 'cases'; STATE.devInspectScope = 'main_clean'; }
     else if (bucket === 'no_action') { STATE.devTab = 'cases'; STATE.devInspectScope = 'no_action'; }
     else { STATE.devTab = 'all'; STATE.devInspectScope = 'deviations'; }
   }
@@ -1279,7 +1280,15 @@ function buildSingleOverviewCardHtml(card, idx) {
   const mainPctDisplay = isDev ? `${Number(card.dev_pct || 0).toFixed(1)}%` : `${healthPct}%`;
   const mainPctTip = isDev ? `Company Main Deviation rate: ${card.dev_pct}% (Target < 1.75%)` : `On-time SLA rate: ${healthPct}%`;
   const wipSqLabel = isDev ? 'Open' : 'WIP';
-  const warnSqLabel = (card.id === 'quality_deviation') ? 'Sub' : ((card.id === 'qs_dev') ? 'Skip' : 'Risk');
+  const hideOngoing = Boolean(card.hide_ongoing || card.id === 'quality_deviation');
+  const warnSqLabel = (card.id === 'quality_deviation') ? 'Bord' : ((card.id === 'qs_dev') ? 'Skip' : 'Risk');
+  const wipSqHtml = hideOngoing ? '' : `
+          <div class="tri-sq sq-wip ${card.ongoing_count === 0 ? 'is-zero' : ''}"
+               title="${esc(card.ongoing_label)}: ${card.ongoing_count} case${card.ongoing_count === 1 ? '' : 's'}"
+               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'ongoing')">
+            <b>${card.ongoing_count}</b>
+            <span class="sq-lbl">${esc(wipSqLabel)}</span>
+          </div>`;
 
   return `
     <article class="metric-card ${col.fgClass} ${stateCls} ${peekCls}" data-card-id="${esc(card.id)}" style="${cardStyle}" oncontextmenu="return false;">
@@ -1298,7 +1307,7 @@ function buildSingleOverviewCardHtml(card, idx) {
           <div class="mc-avg-sub" title="${esc(card.subtitle)}">${esc(shortSub)}</div>
         </div>
 
-        <div class="tri-tray" title="Click any keycap to filter Details view">
+        <div class="tri-tray ${hideOngoing ? 'no-ongoing' : ''}" title="Click any keycap to filter Details view">
           <div class="tri-sq sq-over ${card.over_count === 0 ? 'is-zero' : ''}"
                title="${esc(card.over_label)}: ${card.over_count} case${card.over_count === 1 ? '' : 's'}"
                onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'over')">
@@ -1317,12 +1326,7 @@ function buildSingleOverviewCardHtml(card, idx) {
             <b>${card.within_count}</b>
             <span class="sq-lbl">${esc(compactSq(card.within_label))}</span>
           </div>
-          <div class="tri-sq sq-wip ${card.ongoing_count === 0 ? 'is-zero' : ''}"
-               title="${esc(card.ongoing_label)}: ${card.ongoing_count} case${card.ongoing_count === 1 ? '' : 's'}"
-               onclick="event.stopPropagation(); openMetricDetails('${esc(card.id)}', 'ongoing')">
-            <b>${card.ongoing_count}</b>
-            <span class="sq-lbl">${esc(wipSqLabel)}</span>
-          </div>
+          ${wipSqHtml}
         </div>
       </div>
     </article>
@@ -1385,24 +1389,86 @@ function buildStandbyCardHtml(slotIdx) {
 
 function normalizePayloadCards(payload) {
   if (!payload || !Array.isArray(payload.cards)) return [];
+
+  // Heal missing/legacy 'Other' client labels on Main Tasks from linked cases/subtasks + normalize hyphenation
+  if (Array.isArray(payload.main_cases)) {
+    const taskClientFallback = {};
+    const canonClient = {};
+    const registerCli = (rawCli) => {
+      const s = String(rawCli || '').trim();
+      if (!s || /^(other|none|nan|null|—|-|unassigned client)$/i.test(s)) return;
+      const nk = s.toLowerCase().replace(/[\s\-_]+/g, '');
+      if (!canonClient[nk] || s.includes('-')) canonClient[nk] = s;
+    };
+    payload.main_cases.forEach(m => registerCli(m.client_tag));
+    [...(payload.cases || []), ...(payload.subtask_cases || [])].forEach(c => {
+      const s = String(c?.client_tag || '').trim();
+      if (s && !/^(other|none|nan|null|—|-|unassigned client)$/i.test(s) && c.task_id) {
+        if (!taskClientFallback[c.task_id]) taskClientFallback[c.task_id] = s;
+      }
+    });
+    payload.main_cases.forEach(m => {
+      const cur = String(m.client_tag || '').trim();
+      if (!cur || /^(other|none|nan|null|—|-)$/i.test(cur)) {
+        const fb = taskClientFallback[m.task_id];
+        if (fb) {
+          const nk = fb.toLowerCase().replace(/[\s\-_]+/g, '');
+          m.client_tag = canonClient[nk] || (fb.includes(' ') ? fb.replace(/\s+/g, '-') : fb);
+        } else {
+          m.client_tag = 'Unassigned Client';
+        }
+      }
+    });
+  }
+
   const raw = payload.cards;
   const nonDev = raw.filter(c => !['team_dev', 'qs_dev', 'client_dev', 'dev_labels'].includes(c.id));
   const hasMerged = nonDev.some(c => c.id === 'quality_deviation');
   if (!hasMerged && raw.some(c => c.id === 'client_dev' || c.id === 'team_dev')) {
     const cli = raw.find(c => c.id === 'client_dev') || {};
-    const qsd = raw.find(c => c.id === 'qs_dev') || {};
     nonDev.push({
       id: 'quality_deviation', group: 'deviation', title: 'Company Deviation', target_label: '< 1.75%',
       target_pct: 1.75, dev_pct: cli.dev_pct || 0, health_score: cli.health_score ?? 100,
       compliance_pct: cli.dev_pct || 0, light: cli.light || 'green',
       avg_fmt: cli.avg_fmt || '0/0',
-      over_label: 'Main', warning_label: 'Sub CPP<0', within_label: 'Clean', ongoing_label: 'Open',
-      over_count: cli.over_count || 0, warning_count: qsd.over_count || 0, within_count: cli.within_count || 0, ongoing_count: cli.ongoing_count || 0,
-      no_action_count: (cli.no_action_count || 0) + (qsd.no_action_count || 0), ongoing_breach: 0,
-      total_count: cli.total_count || 0,
-      sub_dev_count: qsd.over_count || 0, sub_total_count: qsd.total_count || 0, sub_dev_pct: qsd.dev_pct || 0,
-      subtitle: `Sub CPP<0: ${qsd.over_count || 0}/${qsd.total_count || 0} (${qsd.dev_pct || 0}%)`
+      no_action_count: cli.no_action_count || 0, ongoing_breach: 0
     });
+  }
+
+  // Enforce Main Task Assignment counts on Company Deviation card (Red=Dev, Yellow=Borderline, Green=Clean, NO Blue)
+  const devCard = nonDev.find(c => c.id === 'quality_deviation');
+  if (devCard) {
+    if (Array.isArray(payload.main_cases)) {
+      let mOver = 0, mWarn = 0, mClean = 0, mNoAct = 0;
+      payload.main_cases.forEach(m => {
+        const b = normNoActionBucket(m.client_dev_bucket);
+        if (b === 'no_action') { mNoAct++; return; }
+        if (b === 'over') mOver++;
+        else if (b === 'warning') mWarn++;
+        else mClean++;
+      });
+      const mTot = mOver + mWarn + mClean;
+      const mPct = mTot > 0 ? Math.round((mOver / mTot) * 1000) / 10 : 0;
+      devCard.dev_pct = mPct;
+      devCard.compliance_pct = mPct;
+      devCard.health_score = devPctToHealth(mPct);
+      devCard.light = mPct <= 1.75 ? 'green' : (mPct <= 3.0 ? 'amber' : 'red');
+      devCard.avg_fmt = `${mOver}/${mTot}`;
+      devCard.over_count = mOver;
+      devCard.warning_count = mWarn;
+      devCard.within_count = mClean;
+      devCard.total_count = mTot;
+      devCard.no_action_count = mNoAct;
+    }
+    devCard.over_label = 'Deviation';
+    devCard.warning_label = 'Borderline';
+    devCard.within_label = 'Clean';
+    devCard.ongoing_label = '';
+    devCard.ongoing_count = 0;
+    devCard.hide_ongoing = true;
+    devCard.subtitle = devCard.warning_count > 0
+      ? `Main Assignment · ${devCard.warning_count} borderline`
+      : `Main Assignment · ${devCard.total_count || 0} tasks`;
   }
 
   // Format Card 04 (Send QC2 avg before deadline) & Card 05 (Average QC2 duration) consistently
@@ -1464,9 +1530,7 @@ function fitOverviewAvgTexts() {
     if (!valEl) return;
     const rowW = row.clientWidth;
     if (!rowW || rowW < 20) return; // Hidden on collapsed mobile portrait
-    const subEl = row.querySelector('.mc-avg-sub');
-    const subW = subEl ? subEl.offsetWidth : 0;
-    const availW = Math.max(24, rowW - subW - (subW > 0 ? 7 : 0));
+    const availW = Math.max(24, rowW - 2);
 
     const maxPx = row.closest('.is-peek-full') ? 20 : 19;
     const minPx = 9.5;
@@ -1718,6 +1782,10 @@ function vnDayBoundsToOsloJql(startVn, endVn) {
 }
 
 function buildMainJqlUrl(sVn, eVn, opts = {}) {
+  if (Array.isArray(opts.keys) && opts.keys.length) {
+    const kList = opts.keys.slice(0, 80).map(k => `"${String(k).replace(/"/g, '')}"`).join(', ');
+    return `${JIRA_BASE_URL}/issues/?jql=${encodeURIComponent(`key in (${kList})`)}`;
+  }
   const { sStr, eStr } = vnDayBoundsToOsloJql(sVn, eVn);
   let jql = `created >= "${sStr}" and created <= "${eStr}" and type = Assignment`;
   if (opts.devOnly !== false) jql += ' and "Assessment point[Checkboxes]" in ("Deviation")';
@@ -1731,6 +1799,26 @@ function buildMainJqlUrl(sVn, eVn, opts = {}) {
     jql += ` and ("Client TAG[Short text]" ~ "${clean}" or "Client[Labels]" in (${lSet}))`;
   }
   return `${JIRA_BASE_URL}/issues/?jql=${encodeURIComponent(jql)}`;
+}
+
+/**
+ * Groups [name, count] entries into distinct descending frequency tiers so
+ * ALL tied items at the same count are displayed together (up to maxTiers ranks).
+ */
+function groupTopTies(countMap, maxTiers = 5) {
+  const entries = Object.entries(countMap || {}).filter(([, n]) => n > 0);
+  entries.sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]));
+  const tiers = [];
+  for (const [name, cnt] of entries) {
+    const last = tiers[tiers.length - 1];
+    if (last && last.count === cnt) {
+      last.items.push(name);
+    } else {
+      if (tiers.length >= maxTiers) break;
+      tiers.push({ count: cnt, items: [name] });
+    }
+  }
+  return tiers;
 }
 
 function buildSubtaskJqlUrl(sVn, eVn, opts = {}) {
@@ -1869,7 +1957,7 @@ function renderQualityDeviationView(card) {
       </div>`;
   }
 
-  // --- TABLE 1: Top 5 Main Task Deviations by Label ---
+  // --- TABLE 1: Top Main Task Deviations by Label (all ties listed per rank) ---
   let t1Html = '';
   if (showSec('t1')) {
     const topsBySlice = slices.map(sl => {
@@ -1881,27 +1969,27 @@ function renderQualityDeviationView(card) {
           if (cl && !EXCLUDED_DEV_LABELS.has(cl.toLowerCase())) cnt[cl] = (cnt[cl] || 0) + 1;
         });
       });
-      return Object.entries(cnt).sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0])).slice(0, 5);
+      return groupTopTies(cnt, 5);
     });
     const maxR = Math.max(3, ...topsBySlice.map(a => a.length));
     let rowsHtml = '';
     for (let r = 0; r < maxR; r++) {
       const cells = slices.map((sl, si) => {
-        const entry = topsBySlice[si][r];
-        if (!entry) return `<td class="td-center">-</td>`;
-        const [lbl, count] = entry;
-        const url = buildMainJqlUrl(sl.start, sl.end, { devOnly: true, label: lbl });
-        return `<td class="td-center">
-          <a href="${esc(url)}" target="_blank" rel="noopener" class="jira-cell-link" title="Open ${lbl} (${count}) in Jira">${esc(lbl)} (${count})</a>
-        </td>`;
+        const tier = topsBySlice[si][r];
+        if (!tier) return `<td class="td-center">-</td>`;
+        const links = tier.items.map(lbl => {
+          const url = buildMainJqlUrl(sl.start, sl.end, { devOnly: true, label: lbl });
+          return `<a href="${esc(url)}" target="_blank" rel="noopener" class="jira-cell-link" title="Open ${lbl} (${tier.count}) in Jira">${esc(lbl)} (${tier.count})</a>`;
+        }).join('');
+        return `<td class="td-center"><div class="dev-cell-list">${links}</div></td>`;
       }).join('');
       rowsHtml += `<tr><td class="td-left"><b>#${r + 1}</b></td>${cells}</tr>`;
     }
     t1Html = `
       <div class="dev-tbl-card">
         <div class="dev-tbl-head">
-          <h3 class="dev-tbl-title">Table 1: Top 5 Main Task Quality Deviations by Label</h3>
-          <span class="dev-tbl-desc">Dataset: Main Task (<code>type = Assignment</code>, Deviation · excludes operational tags)</span>
+          <h3 class="dev-tbl-title">Table 1: Top Main Task Quality Deviations by Label</h3>
+          <span class="dev-tbl-desc">Dataset: Main Task (<code>type = Assignment</code>, Deviation · excludes operational tags · ties listed together)</span>
         </div>
         <div class="dev-tbl-scroll">
           <table class="dev-tbl">
@@ -1912,29 +2000,40 @@ function renderQualityDeviationView(card) {
       </div>`;
   }
 
-  // --- TABLE 2: Top 3 Main Task Deviations by Client ---
+  // --- TABLE 2: Top Main Task Deviations by Client (all ties listed per rank) ---
   let t2Html = '';
   if (showSec('t2')) {
     const topsBySlice = slices.map(sl => {
       const devs = mainCases.filter(c => c.created_date_vn >= sl.start && c.created_date_vn <= sl.end && c.client_dev_bucket === 'over');
       const cnt = {};
+      const keysByCli = {};
       devs.forEach(c => {
-        const cli = c.client_tag || 'Other';
+        const cli = c.client_tag || 'Unassigned Client';
         cnt[cli] = (cnt[cli] || 0) + 1;
+        if (!keysByCli[cli]) keysByCli[cli] = [];
+        keysByCli[cli].push(c.task_id);
       });
-      return Object.entries(cnt).sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0])).slice(0, 5);
+      return { tiers: groupTopTies(cnt, 5), keysByCli };
     });
-    const maxR = Math.max(3, ...topsBySlice.map(a => a.length));
+    const maxR = Math.max(3, ...topsBySlice.map(a => a.tiers.length));
     let rowsHtml = '';
     for (let r = 0; r < maxR; r++) {
       const cells = slices.map((sl, si) => {
-        const entry = topsBySlice[si][r];
-        if (!entry) return `<td class="td-center">-</td>`;
-        const [cli, count] = entry;
-        const url = buildMainJqlUrl(sl.start, sl.end, { devOnly: true, client: cli });
-        return `<td class="td-center">
-          <a href="${esc(url)}" target="_blank" rel="noopener" class="jira-cell-link" title="Open ${cli} (${count}) in Jira">${esc(cli)} (${count})</a>
-        </td>`;
+        const pack = topsBySlice[si];
+        const tier = pack.tiers[r];
+        if (!tier) return `<td class="td-center">-</td>`;
+        const links = tier.items.map(cli => {
+          const isUn = cli === 'Unassigned Client';
+          const cliKeys = pack.keysByCli[cli] || [];
+          const url = isUn
+            ? buildMainJqlUrl(sl.start, sl.end, { keys: cliKeys })
+            : buildMainJqlUrl(sl.start, sl.end, { devOnly: true, client: cli });
+          const tip = isUn
+            ? `No Client TAG on ${cliKeys.join(', ')} — click to open in Jira`
+            : `Open ${cli} (${tier.count}) in Jira`;
+          return `<a href="${esc(url)}" target="_blank" rel="noopener" class="jira-cell-link" title="${esc(tip)}">${esc(cli)} (${tier.count})</a>`;
+        }).join('');
+        return `<td class="td-center"><div class="dev-cell-list">${links}</div></td>`;
       }).join('');
       rowsHtml += `<tr><td class="td-left"><b>#${r + 1}</b></td>${cells}</tr>`;
     }
@@ -1942,7 +2041,7 @@ function renderQualityDeviationView(card) {
       <div class="dev-tbl-card">
         <div class="dev-tbl-head">
           <h3 class="dev-tbl-title">Table 2: Top Main Task Quality Deviations by Client</h3>
-          <span class="dev-tbl-desc">Dataset: Main Task (<code>type = Assignment</code>, Client TAG / Client Label)</span>
+          <span class="dev-tbl-desc">Dataset: Main Task (<code>type = Assignment</code>, Client TAG / Client Label · ties listed together)</span>
         </div>
         <div class="dev-tbl-scroll">
           <table class="dev-tbl">
@@ -2078,6 +2177,79 @@ function renderQualityDeviationView(card) {
       </div>`;
   }
 
+  // --- Compute Live Tied #1 Top Deviation Drivers across current period ---
+  const pStart = period.start || vnTodayStr();
+  const pEnd = period.end || pStart;
+  const mainDevsPeriod = mainCases.filter(c => c.client_dev_bucket === 'over');
+  const mainBordTot = mainCases.filter(c => c.client_dev_bucket === 'warning').length;
+
+  const lblCntMap = {};
+  const cliCntMap = {};
+  const cliKeysMap = {};
+  mainDevsPeriod.forEach(c => {
+    (c.labels_arr || []).forEach(l => {
+      const cl = String(l || '').trim();
+      if (cl && !EXCLUDED_DEV_LABELS.has(cl.toLowerCase())) lblCntMap[cl] = (lblCntMap[cl] || 0) + 1;
+    });
+    const cli = c.client_tag || 'Unassigned Client';
+    cliCntMap[cli] = (cliCntMap[cli] || 0) + 1;
+    if (!cliKeysMap[cli]) cliKeysMap[cli] = [];
+    cliKeysMap[cli].push(c.task_id);
+  });
+
+  const topLblTier = groupTopTies(lblCntMap, 1)[0];
+  const topLabelHtml = topLblTier
+    ? topLblTier.items.map(lbl => `<a href="${esc(buildMainJqlUrl(pStart, pEnd, { devOnly: true, label: lbl }))}" target="_blank" rel="noopener" class="jira-cell-link">${esc(lbl)} (${topLblTier.count})</a>`).join(', ')
+    : 'None (0)';
+
+  const topCliTier = groupTopTies(cliCntMap, 1)[0];
+  const topClientHtml = topCliTier
+    ? topCliTier.items.map(cli => {
+        const isUn = cli === 'Unassigned Client';
+        const url = isUn
+          ? buildMainJqlUrl(pStart, pEnd, { keys: cliKeysMap[cli] || [] })
+          : buildMainJqlUrl(pStart, pEnd, { devOnly: true, client: cli });
+        return `<a href="${esc(url)}" target="_blank" rel="noopener" class="jira-cell-link" title="${isUn ? 'No Client TAG on ' + (cliKeysMap[cli] || []).join(', ') : esc(cli)}">${esc(cli)} (${topCliTier.count})</a>`;
+      }).join(', ')
+    : 'None (0)';
+
+  const teamStats = {};
+  subForMatrices.forEach(c => {
+    const tm = c.team || 'Other';
+    if (!teamStats[tm]) teamStats[tm] = { team: tm, dev: 0, total: 0 };
+    teamStats[tm].total++;
+    if (c.is_cpp_dev) teamStats[tm].dev++;
+  });
+  const devTeamsList = Object.values(teamStats).filter(t => t.dev > 0).map(t => ({
+    ...t,
+    rate: t.total > 0 ? Math.round((t.dev / t.total) * 1000) / 10 : 0
+  })).sort((a, b) => (b.rate - a.rate) || (b.dev - a.dev));
+  const maxTeamRate = devTeamsList.length ? devTeamsList[0].rate : 0;
+  const topTeams = devTeamsList.filter(t => t.rate === maxTeamRate);
+  const topTeamHtml = topTeams.length
+    ? topTeams.map(t => `<a href="${esc(buildSubtaskJqlUrl(pStart, pEnd, { team: t.team, isCppOnly: true }))}" target="_blank" rel="noopener" class="jira-cell-link">${esc(t.team)} (${t.rate.toFixed(1)}% · ${t.dev}/${t.total})</a>`).join(', ')
+    : 'None (0%)';
+
+  const qsStatsMap = {};
+  subCases.forEach(c => {
+    const tm = c.team || 'Other';
+    const qs = c.quality_controller || 'Unassigned';
+    if (qs === 'Unassigned' || tm === 'PM') return;
+    const pk = `${tm}::${qs}`;
+    if (!qsStatsMap[pk]) qsStatsMap[pk] = { team: tm, qs, dev: 0, total: 0 };
+    qsStatsMap[pk].total++;
+    if (c.is_cpp_dev) qsStatsMap[pk].dev++;
+  });
+  const devQssList = Object.values(qsStatsMap).filter(q => q.dev > 0).map(q => ({
+    ...q,
+    rate: q.total > 0 ? Math.round((q.dev / q.total) * 1000) / 10 : 0
+  })).sort((a, b) => (b.dev - a.dev) || (b.rate - a.rate));
+  const maxQsDev = devQssList.length ? devQssList[0].dev : 0;
+  const topQss = devQssList.filter(q => q.dev === maxQsDev);
+  const topQsHtml = topQss.length
+    ? topQss.map(q => `<a href="${esc(buildSubtaskJqlUrl(pStart, pEnd, { team: q.team, qs: q.qs, isCppOnly: true }))}" target="_blank" rel="noopener" class="jira-cell-link">${esc(q.qs)} [${esc(q.team)}] (${q.dev}/${q.total} · ${q.rate.toFixed(1)}%)</a>`).join(', ')
+    : 'None (0)';
+
   const tabs = [
     ['all', '📊 All Tables'],
     ['t0', 'T0: Main Rate'],
@@ -2091,6 +2263,8 @@ function renderQualityDeviationView(card) {
   const inspScopes = [
     ['deviations', `All Deviations (${mainDevTot + subDevTot})`],
     ['main_dev', `Main Task Dev (${mainDevTot})`],
+    ['main_bord', `Main Borderline (${mainBordTot})`],
+    ['main_clean', `Main Clean (${Math.max(0, mainTot - mainDevTot - mainBordTot)})`],
     ['sub_dev', `Subtask CPP<0 (${subDevTot})`],
     ['no_action', `No Action (${noActCnt})`],
     ['all', `All Tracked (${mainTot + subTot})`],
@@ -2102,17 +2276,21 @@ function renderQualityDeviationView(card) {
       <div class="dev-kpi-box ${mainPassed ? 'is-green' : (mainRate <= 3.0 ? 'is-amber' : 'is-red')}">
         <div class="dev-kpi-lbl">Company Main Task Deviation (Target &lt; 1.75%)</div>
         <div class="dev-kpi-val">${mainRate.toFixed(1)}% <span class="${mainPassed ? 'badge-pass' : 'badge-fail'}">${mainPassed ? 'Passed' : 'Failed'}</span></div>
-        <div class="dev-kpi-sub">${mainDevTot} Deviations / ${mainTot} Main Assignments (VN)</div>
+        <div class="dev-kpi-sub">${mainDevTot} Deviation · ${mainBordTot} Borderline · ${Math.max(0, mainTot - mainDevTot - mainBordTot)} Clean (${mainTot} Assignment)</div>
       </div>
       <div class="dev-kpi-box ${subRate <= 1.75 ? 'is-green' : (subRate <= 3.0 ? 'is-amber' : 'is-red')}">
         <div class="dev-kpi-lbl">Sub-task CPP &lt; 0 Rate (Internal Production)</div>
         <div class="dev-kpi-val">${subRate.toFixed(1)}%</div>
         <div class="dev-kpi-sub">${subDevTot} CPP&lt;0 / ${subTot} QC&apos;d Subtasks (VN)</div>
       </div>
-      <div class="dev-kpi-box">
-        <div class="dev-kpi-lbl">Top Deviation Drivers (${esc(period.label || 'VN')})</div>
-        <div class="dev-kpi-val" style="font-size:14.5px;line-height:1.35;">🏷️ ${esc(card.top_label || '—')} · 👤 ${esc(card.top_client || '—')}</div>
-        <div class="dev-kpi-sub">🏢 ${esc(card.top_team || '—')} · 🛡️ ${esc(card.top_qs || '—')}</div>
+      <div class="dev-kpi-box is-drivers">
+        <div class="dev-kpi-lbl">Top Deviation Drivers (${esc(period.label || 'VN')} · All #1 Ties Shown)</div>
+        <div class="dev-drv-grid">
+          <div class="dev-drv-row"><span class="dev-drv-lbl">Top Label:</span> <span>${topLabelHtml}</span></div>
+          <div class="dev-drv-row"><span class="dev-drv-lbl">Top Deviation Team:</span> <span>${topTeamHtml}</span></div>
+          <div class="dev-drv-row"><span class="dev-drv-lbl">Top Deviation Quality Controller:</span> <span>${topQsHtml}</span></div>
+          <div class="dev-drv-row"><span class="dev-drv-lbl">Top Deviation Client:</span> <span>${topClientHtml}</span></div>
+        </div>
       </div>
     </div>
 
@@ -2495,6 +2673,8 @@ function getFilteredCases() {
       if (sc === 'no_action') { if (b !== 'no_action') return false; }
       else if (b === 'no_action') return false;
       else if (sc === 'main_dev') { if (isSub || b !== 'over') return false; }
+      else if (sc === 'main_bord') { if (isSub || b !== 'warning') return false; }
+      else if (sc === 'main_clean') { if (isSub || b === 'over' || b === 'warning') return false; }
       else if (sc === 'sub_dev') { if (!isSub || !c.is_cpp_dev) return false; }
       else if (sc === 'deviations') { if (!((!isSub && b === 'over') || (isSub && c.is_cpp_dev))) return false; }
       if (q) {

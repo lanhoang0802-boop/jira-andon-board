@@ -1104,6 +1104,7 @@ function readIssuesMapFromSheet_(sh) {
     var r = rows[i];
     var key = String(r[0] || '').trim();
     if (!key) continue;
+    var cTag = String(r[6] || '').trim();
     var respOp = readCols > 26 ? String(r[26] || '').trim() : '';
     var qcCtrl = readCols > 27 ? String(r[27] || '').trim() : '';
     var cName = readCols > 31 ? String(r[31] || '').trim() : '';
@@ -1119,14 +1120,17 @@ function readIssuesMapFromSheet_(sh) {
     var basicLegacy = null;
     var hdrLegacy = null;
     var creditLegacy = null;
-    if (readCols > 55 && r[55] && (!respOp || !cppStr || !outPhoto || !compName)) {
+    if (readCols > 55 && r[55] && (!cTag || !cName || !respOp || !cppStr || !outPhoto || !compName)) {
       var extraF = safeJson_(r[55], null);
       if (extraF) {
+        if (!cTag && extraF.customfield_10602) cTag = extractFlatField_(extraF.customfield_10602);
+        if (!cName && extraF.customfield_15717) cName = extractFlatField_(extraF.customfield_15717);
+        if (!compName && extraF.customfield_15722) compName = extractFlatField_(extraF.customfield_15722);
+        if (!compName && extraF.customfield_12000) compName = extractFlatField_(extraF.customfield_12000);
         if (!respOp && extraF.customfield_15302) respOp = String(extraF.customfield_15302 || '').trim();
         if (extraF.customfield_15101 !== undefined && extraF.customfield_15101 !== null && extraF.customfield_15101 !== '') {
           cppNumFallback = Number(extraF.customfield_15101);
         }
-        if (!compName && extraF.customfield_12000) compName = String(extraF.customfield_12000 || '').trim();
         if (!outPhoto && extraF.customfield_15313) outPhoto = Number(extraF.customfield_15313);
         if (extraF.customfield_15310) basicLegacy = Number(extraF.customfield_15310);
         if (extraF.customfield_11501 && !basicLegacy) basicLegacy = Number(extraF.customfield_11501);
@@ -1142,7 +1146,7 @@ function readIssuesMapFromSheet_(sh) {
       issuetype: String(r[3] || ''),
       summary: String(r[4] || ''),
       status: String(r[5] || ''),
-      client_tag: String(r[6] || ''),
+      client_tag: cTag,
       assessment_points: String(r[7] || ''),
       labels: String(r[8] || ''),
       assignee: String(r[9] || ''),
@@ -2140,7 +2144,7 @@ function normalizeJiraIssue_(raw, role) {
   var f = raw.fields || {};
   var key = raw.key;
 
-  var clientTag = extractFlatField_(f[FIELD_CLIENT_TAG]);
+  var clientTag = extractFlatField_(f[FIELD_CLIENT_TAG]) || extractFlatField_(f[FIELD_CLIENT_NAME]) || extractFlatField_(f[FIELD_COMPANY]) || extractFlatField_(f.customfield_12000);
   var assessStr = extractFlatField_(f[FIELD_ASSESSMENT]);
 
   var linkedKeys = [];
@@ -2981,12 +2985,13 @@ function sumSubtaskPhotos_(subRec) {
 }
 
 function resolveMainClientName_(m) {
+  if (!m) return '';
   var cands = [m.client_tag, m.client_name, m.company];
   for (var i = 0; i < cands.length; i++) {
     var v = String(cands[i] || '').trim();
-    if (v && !/^(none|nan|other|null|—|-)$/i.test(v)) return v;
+    if (v && !/^(none|nan|other|null|—|-|unassigned client)$/i.test(v)) return v;
   }
-  return 'Other';
+  return '';
 }
 
 function isMainAssessmentDeviation_(assessStr) {
@@ -3879,7 +3884,17 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     subtaskCases.push(scObj);
   }
 
-  // Main Task Deviation Cards (08 Client Deviation, 09 Deviation Labels) — VN created date
+  // Main Task Deviation Card (06 Company Deviation — VN created date)
+  var clientNormMap = {};
+  for (var cni = 0; cni < mainRows.length; cni++) {
+    var directCli = resolveMainClientName_(mainRows[cni]);
+    if (directCli) {
+      var cNorm = directCli.toLowerCase().replace(/[\s\-_]+/g, '');
+      if (!clientNormMap[cNorm] || directCli.indexOf('-') >= 0) {
+        clientNormMap[cNorm] = directCli;
+      }
+    }
+  }
   var mainCases = [];
   for (var mi2 = 0; mi2 < mainRows.length; mi2++) {
     var m2 = mainRows[mi2];
@@ -3889,13 +3904,27 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     var mCrDate = mCrVn ? mCrVn.slice(0, 10) : '';
     if (!(period.start <= mCrDate && mCrDate <= period.end)) continue;
 
+    var linkSubKeys = (m2.linked_keys || []).filter(function(lk) { return lk.indexOf('IN-') === 0; });
     var clientNm = resolveMainClientName_(m2);
+    if (!clientNm && linkSubKeys.length) {
+      for (var lci = 0; lci < linkSubKeys.length; lci++) {
+        var subForCli = subMap[linkSubKeys[lci]];
+        var subCli = resolveMainClientName_(subForCli);
+        if (subCli) {
+          var subNorm = subCli.toLowerCase().replace(/[\s\-_]+/g, '');
+          clientNm = clientNormMap[subNorm] || (subCli.indexOf(' ') >= 0 ? subCli.replace(/\s+/g, '-') : subCli);
+          break;
+        }
+      }
+    }
+    if (!clientNm) clientNm = 'Unassigned Client';
     var isDevM = isMainAssessmentDeviation_(m2.assessment_points);
     var isBordM = !isDevM && isMainAssessmentBorderline_(m2.assessment_points);
     var isClosedM = /^(Closed|Done|Resolved)$/i.test(m2.status || '');
     var rawLbls = String(m2.labels || '').split(',').map(function(x) { return x.trim(); }).filter(function(x) { return !!x; });
 
-    var bCli = isDevM ? 'over' : (isBordM ? 'warning' : ((isClosedM || m2.assessment_points) ? 'within' : 'ongoing'));
+    // Main Task Assignment Card: Red = Deviation, Yellow = Borderline, Green = No Deviation & No Borderline (no Blue Open)
+    var bCli = isDevM ? 'over' : (isBordM ? 'warning' : 'within');
     var cliNoActReason = '', cliNoActNote = '', cliNoActAt = '', cliPrevB = '', cliPrevFmt = '';
     var ovCli = noActionMap['quality_deviation::' + m2.key] || noActionMap['client_dev::' + m2.key];
     if (ovCli) {
@@ -3911,7 +3940,6 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       bLbl = 'no_action'; lblNoActReason = 'manual'; lblNoActNote = ovLbl.reason_note || ''; lblNoActAt = ovLbl.marked_at_vn || '';
     }
 
-    var linkSubKeys = (m2.linked_keys || []).filter(function(lk) { return lk.indexOf('IN-') === 0; });
     var linkedTeam = '', linkedOp = '', linkedQs = '';
     if (linkSubKeys.length && subMap[linkSubKeys[0]]) {
       var lsR = subMap[linkSubKeys[0]];
@@ -4110,7 +4138,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   for (var cdi = 0; cdi < mainCases.length; cdi++) {
     var cdc = mainCases[cdi];
     if (cdc.client_dev_bucket === 'no_action') continue;
-    var clk = cdc.client_tag || 'Other';
+    var clk = cdc.client_tag || 'Unassigned Client';
     if (!cdMap[clk]) cdMap[clk] = { key: clk, label: clk, total: 0, dev: 0 };
     cdMap[clk].total++;
     if (cdc.client_dev_bucket === 'over') cdMap[clk].dev++;
@@ -4217,13 +4245,14 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       target_pct: DEV_TARGET_PCT, dev_pct: cdPct, health_score: devRateToHealth_(cdPct),
       compliance_pct: cdPct, light: devRateLight_(cdPct),
       avg_fmt: cdOver + '/' + cdActiveTotal,
-      over_label: 'Main', warning_label: 'Sub CPP<0', within_label: 'Clean', ongoing_label: 'Open',
-      over_count: cdOver, warning_count: qdOver, within_count: cdWithin, ongoing_count: cdOngoing,
+      over_label: 'Deviation', warning_label: 'Borderline', within_label: 'Clean', ongoing_label: '',
+      over_count: cdOver, warning_count: cdWarn, within_count: cdWithin, ongoing_count: 0,
+      hide_ongoing: true,
       no_action_count: cdNoAct + qdNoAct, ongoing_breach: 0,
       total_count: cdActiveTotal,
       sub_dev_count: qdOver, sub_total_count: qdActiveTotal, sub_dev_pct: qdPct,
       top_label: ldTop, top_client: cdTop, top_team: tdTop, top_qs: qdTop,
-      subtitle: 'Sub CPP<0: ' + qdOver + '/' + qdActiveTotal + ' (' + qdPct + '%)'
+      subtitle: cdWarn > 0 ? ('Main Assignment · ' + cdWarn + ' borderline') : ('Main Assignment · ' + cdActiveTotal + ' tasks')
     }
   ];
 
