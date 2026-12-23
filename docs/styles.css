@@ -3082,3 +3082,213 @@ body::after {
   gap: 5px;
   padding: 6px 10px 10px;
 }
+
+/* ==========================================================================
+   CARD 06 QUALITY DEVIATION — MULTI-TABLE ANALYTICAL DETAILS (PAPER-MATTE)
+   ========================================================================== */
+.dev-tables-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.dev-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+.dev-kpi-box {
+  background: var(--paper-card);
+  border: 1.5px solid var(--paper-border);
+  border-radius: 9px;
+  padding: 10px 13px;
+  box-shadow: var(--shadow-sm);
+}
+.dev-kpi-box.is-red { border-left: 4px solid var(--red); background: #fef8f8; }
+.dev-kpi-box.is-amber { border-left: 4px solid var(--amber); background: #fffcf3; }
+.dev-kpi-box.is-green { border-left: 4px solid var(--green); background: #f6fcf8; }
+.dev-kpi-lbl {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.35px;
+  color: var(--muted);
+}
+.dev-kpi-val {
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--text);
+  margin: 2px 0;
+}
+.dev-kpi-sub {
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-weight: 600;
+}
+.dev-nav-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+  background: var(--paper-card);
+  border: 1px solid var(--paper-border);
+  border-radius: 9px;
+}
+.dev-tab-btn {
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: 1px solid #d5cebf;
+  background: #f8f5ed;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.dev-tab-btn:hover { background: #ede7d9; color: var(--text); }
+.dev-tab-btn.active {
+  background: #1c1917;
+  border-color: #1c1917;
+  color: #ffffff;
+}
+.dev-tbl-card {
+  background: var(--paper-card);
+  border: 1.5px solid var(--paper-border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+.dev-tbl-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--paper-plate);
+  border-bottom: 1.5px solid var(--paper-border);
+}
+.dev-tbl-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 900;
+  color: var(--text);
+}
+.dev-tbl-desc {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.dev-tbl-scroll {
+  overflow-x: auto;
+  width: 100%;
+}
+.dev-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.2px;
+  color: var(--text);
+  background: #fdfcf8;
+}
+.dev-tbl th,
+.dev-tbl td {
+  padding: 7px 10px;
+  border-bottom: 1px solid #e7e1d3;
+  border-right: 1px solid #ede7da;
+  white-space: nowrap;
+}
+.dev-tbl th:last-child,
+.dev-tbl td:last-child { border-right: none; }
+.dev-tbl thead th {
+  background: #f4efe3;
+  color: #292524;
+  font-size: 11px;
+  font-weight: 800;
+  text-align: center;
+  border-bottom: 1.5px solid #d7d0c0;
+}
+.dev-tbl thead th.th-left,
+.dev-tbl td.td-left { text-align: left; }
+.dev-tbl td.td-center { text-align: center; font-family: var(--mono); font-size: 11.8px; }
+.dev-tbl tbody tr:hover { background: #f7f4ec; }
+.dev-tbl tbody tr.row-total {
+  background: #efeadd;
+  font-weight: 900;
+  border-top: 1.5px solid #cfc7b5;
+}
+.dev-tbl td.cell-high-dev {
+  background: #fef2f2;
+  color: #b91c1c;
+  font-weight: 800;
+}
+.jira-cell-link {
+  color: #1d4ed8;
+  font-weight: 700;
+  text-decoration: none;
+  border-bottom: 1px dashed rgba(29, 78, 216, 0.4);
+  padding: 1px 3px;
+  border-radius: 3px;
+}
+.jira-cell-link:hover {
+  background: #eff6ff;
+  border-bottom-style: solid;
+}
+.cell-high-dev .jira-cell-link {
+  color: #b91c1c;
+  border-bottom-color: rgba(185, 28, 28, 0.45);
+}
+.cell-high-dev .jira-cell-link:hover {
+  background: #fee2e2;
+}
+.dev-inspect-btn {
+  margin-left: 4px;
+  padding: 1px 4px;
+  border: 1px solid #d8d0c0;
+  border-radius: 4px;
+  background: #f5f2ea;
+  color: #57534e;
+  font-size: 10px;
+  cursor: pointer;
+}
+.dev-inspect-btn:hover { background: #1c1917; color: #fff; border-color: #1c1917; }
+.badge-pass {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+  font-size: 11px;
+  font-weight: 800;
+}
+.badge-fail {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+  font-size: 11px;
+  font-weight: 800;
+}
+.dev-inspector-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: var(--paper-plate);
+  border: 1px solid var(--paper-border);
+  border-radius: 8px;
+}
+.dev-inspector-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text);
+}
+@media (max-width: 767px) {
+  .dev-tbl th, .dev-tbl td { padding: 5px 7px; font-size: 11px; }
+  .dev-kpi-val { font-size: 17px; }
+}

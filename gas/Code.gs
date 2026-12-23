@@ -106,10 +106,16 @@ var QC_SKIPPED_SEC_PER_PHOTO = 12.0;   // < 12.0s / photo active QC -> QC Skippe
 var DEV_TARGET_PCT = 1.75;             // AI56 Deviation target <= 1.75%
 var DEV_WARN_MAX_PCT = 3.0;            // > 3.0% Red, 1.76-3.0% Amber, <= 1.75% Green
 var TEAM_PREFIX_LIST_ = [
-  ['Sky-', 'Sky'], ['STT-', 'Stone'], ['ST-', 'Stone'], ['Stone-', 'Stone'],
-  ['Wa-', 'Water'], ['Wi-', 'Wind'], ['Wo-', 'Wood'], ['SQARD-', 'SQARD'],
-  ['PM-', 'PM'], ['E-', 'Earth'], ['F-', 'Fire'], ['L-', 'Light'], ['M-', 'Metal'], ['C-', 'Coordinator']
+  ['Earth-', 'Earth'], ['Fire-', 'Fire'], ['Light-', 'Light'], ['Metal-', 'Metal'],
+  ['Stone-', 'Stone'], ['Water-', 'Water'], ['Wind-', 'Wind'], ['Wood-', 'Wood'],
+  ['Sky-', 'Sky'], ['STT-', 'Stone'], ['ST-', 'Stone'], ['Wa-', 'Water'],
+  ['Wi-', 'Wind'], ['Wo-', 'Wood'], ['SQARD-', 'SQARD'], ['PM-', 'PM'],
+  ['E-', 'Earth'], ['F-', 'Fire'], ['L-', 'Light'], ['M-', 'Metal'], ['C-', 'Coordinator']
 ];
+var EXCLUDED_DEV_LABELS_ = {
+  communication: true, amendment: true, borderline: true,
+  gnpa: true, styleassessment: true, 'style assessment': true
+};
 var TEAM_ROSTER_MAP_ = {"stt- nguyen anh tu (ryan) stl qs":"Stone","nguyen anh tu":"Stone","ryan":"Stone","tuna":"Stone","m- danh nghiem quy (peter) so-iii qs ph:5.0 fp:0.0 vi:90 pp:10":"Metal","danh nghiem quy":"Metal","peter":"Metal","quydn":"Metal","m- nguyen the tai (max) tl qs":"Metal","nguyen the tai":"Metal","max":"Metal","taint":"Metal","wi- le nguyen thanh quang (cy) osp-vi*qs":"Wind","le nguyen thanh quang":"Wind","cy":"Wind","quanglnt":"Wind","m- nguyen hoang thai (jacky) os-v qs sc/xo ph:4.5 fp:0.0 vi:120 pp:10.0":"Metal","nguyen hoang thai":"Metal","jacky":"Metal","thainh":"Metal","wa- luu hien quan (oslo) - sc/xo vo-iv qs ph:6 fp:i.t vi:090 pp:010 vs:i.t vr:i.t":"Water","luu hien quan":"Water","oslo":"Water","quanlh":"Water","wo- phung danh binh (ken) tl qs":"Wood","phung danh binh":"Wood","ken":"Wood","binhpd":"Wood","sky- tran thien loc (leo) tl qs":"Sky","tran thien loc":"Sky","leo":"Sky","loctt":"Sky","wo- nguyen phuong thao vy (ivy) os-v qs ph:5.0 fp:0.0 vi:100 pp:0.0":"Wood","nguyen phuong thao vy":"Wood","ivy":"Wood","vynpt":"Wood","wi- nguyen minh quan (justin) - atl":"Wind","nguyen minh quan":"Wind","justin":"Wind","quannm":"Wind","wo- nguyen hien tho (sun) ojs-iv qs ph:5.0 vi:60 pp:0.0":"Wood","nguyen hien tho":"Wood","sun":"Wood","thonh":"Wood","m- le cong duc (andre) sc/xo ojs-iv qs ph:5.0 fp:0.0 vi:0.0 pp:7.0":"Metal","le cong duc":"Metal","andre":"Metal","duclc":"Metal","m- chu van toan (luke) os-v fp:30":"Metal","chu van toan":"Metal","luke":"Metal","toancv":"Metal","f- le tran thanh mai (anita) ojs-iv qs":"Fire","le tran thanh mai":"Fire","anita":"Fire","mailtt":"Fire","wa- vu khuong duy (daniel) atl qs":"Water","vu khuong duy":"Water","daniel":"Water","duyvk":"Water","wi- tran le thai bao (bero) xo ojs-iv qs":"Wind","tran le thai bao":"Wind","bero":"Wind","baotlt":"Wind","e- nguyen dang khoa (toro) vo-iv ph:5  vi:090  pp:8.0":"Earth","nguyen dang khoa":"Earth","toro":"Earth","khoand":"Earth","stt- lu le yen (ashley) so-iii ph:0.0 fp:032 vi:0.0 pp:0.0":"Stone","lu le yen":"Stone","ashley":"Stone","yenll":"Stone","e- dang hoang phuong uyen (eve) vo-iv":"Earth","dang hoang phuong uyen":"Earth","eve":"Earth","uyendhp":"Earth","sky- nguyen xuan hieu osp-vi ph:0.0 fp:40 vi:0.0 pp:15.0":"Sky","nguyen xuan hieu osp vi":"Sky","vinxho":"Sky","m- nguyen ngoc bao chau (jane) ojs-iv ph:6.5 fp:0.0 vi:0.0 pp:7.0":"Metal","nguyen ngoc bao chau":"Metal","jane":"Metal","chaunnb":"Metal","wa- doan the bao (kai) - xo ojs-iv  ph:5.0 fp:0.0 vi:0.0 pp:0.0":"Water","doan the bao":"Water","kai":"Water","baodt":"Water","e- nguyen minh duc (finn)  tl qs":"Earth","nguyen minh duc":"Earth","finn":"Earth","ducnm":"Earth","wo- nguyen chi thang  ojs-iv ph:4 fp:0.0 vi:0.0 pp:7.0":"Wood","nguyen chi thang ojs iv":"Wood","ivncto":"Wood","l- huynh kim thanh (jason) tl qs":"Light","huynh kim thanh":"Light","jason":"Light","thanhhk":"Light","wi- truong anh tuan (haku) so-iii ph:6.1 fp:0.0 vi:0.0 pp:17.0":"Wind","truong anh tuan":"Wind","haku":"Wind","tuanta":"Wind","wi-tran xuan vinh (brian) ojs-iv - sc/xo ph14 fp00 vi00 pp00":"Wind","tran xuan vinh":"Wind","brian":"Wind","vinhtx":"Wind","f- chau thi kim lien (lily) os-v qs xo":"Fire","chau thi kim lien":"Fire","lily":"Fire","lienctk":"Fire","m- vo huynh ngoc (yuu) so-iii ph":"Metal","vo huynh ngoc":"Metal","yuu":"Metal","ngocvh":"Metal","sky- diep tuyen tuyen (mint) ojs-iv qs ph:6 vi:90":"Sky","diep tuyen tuyen":"Sky","mint":"Sky","tuyendt":"Sky","stt- dinh viet ngan (dakota) ojs-iv qs:i.t ph:4.5 fp:00 vi:0.0 pp:0.0":"Stone","dinh viet ngan":"Stone","dakota":"Stone","ngandv":"Stone","wa- tong van thinh (brad) - xo ojs-iv qs ph:4.5 fp:0.0 vi:90 pp:0.0":"Water","tong van thinh":"Water","brad":"Water","thinhtv":"Water","l- nguyen quang ninh (noice) op-ii ph:5.5  pp:30.0":"Light","nguyen quang ninh":"Light","noice":"Light","ninhnq":"Light","e- tong minh tri (tir) os-v qs - sc/xo ph:5.1 fp:0.0 vi:60 pp:15.0":"Earth","tong minh tri":"Earth","tir":"Earth","tritm":"Earth","e- pham khong tu (tinn) qs-v sc/xo":"Earth","pham khong tu":"Earth","tinn":"Earth","tupk":"Earth","m- tran thi thuy vy (iris) so-iii qs ph:4.5 fp:72.0":"Metal","tran thi thuy vy":"Metal","iris":"Metal","vyttt":"Metal","f- pham hoang minh quan (wan) atl qs":"Fire","pham hoang minh quan":"Fire","wan":"Fire","quanphm":"Fire","wi- tran minh khoi (ocean) jo-i ph:9.0 fp:0.0 vi:0.0 pp:0.0":"Wind","tran minh khoi":"Wind","ocean":"Wind","khoitm":"Wind","wi- nguyen tan loi ( loli ) xo so-iii ph:60 fp:0.0 vi:0.0 pp:0.0":"Wind","nguyen tan loi":"Wind","loli":"Wind","loint":"Wind","e- nguyen quoc doan (mervyn) os-v qs - xo":"Earth","nguyen quoc doan":"Earth","mervyn":"Earth","doannq":"Earth","e- diep cam hoa (johnny) so-iii ph:5.6 fp:0.0 vi:0.0 pp:15.0":"Earth","diep cam hoa":"Earth","johnny":"Earth","hoadc":"Earth","f- nguyen nhut hao (shen) xo ojs-iv qs":"Fire","nguyen nhut hao":"Fire","shen":"Fire","haonn":"Fire","f- trinh truong hai (alex) ojs-iv":"Fire","trinh truong hai":"Fire","alex":"Fire","haitt":"Fire","m- trinh kim ngoc (mon) - sc/xo ojs-iv qs ph:5.0":"Metal","trinh kim ngoc":"Metal","mon":"Metal","ngoctk":"Metal","wi- le ha my (finch) ojs-iv qs xo/sc":"Wind","le ha my":"Wind","finch":"Wind","mylh":"Wind","wi- phan le thien an (gray) so-iii ph:12.0 fp:0.0 vi:0.0 pp:0.0":"Wind","phan le thien an":"Wind","gray":"Wind","anplt":"Wind","wi- nguyen tuan huy (henry) so-iii ph:012 fp:0.0 vi:0.0 pp:0.0":"Wind","nguyen tuan huy":"Wind","henry":"Wind","huynt":"Wind","sky- nguyen van truong (felix) so-iii ph:6 vi:60.0 pp:20.0":"Sky","nguyen van truong":"Sky","felix":"Sky","truongnv":"Sky","wi- vo thanh nhan (jo) jo-i.t ph:i.t fp:0.0 vi:0.0 pp:0.0":"Wind","vo thanh nhan":"Wind","jo":"Wind","nhanvt":"Wind","wo- nguyen minh tu (noel) - xo ojs iv qs ph:4.0 vi:i.t":"Wood","nguyen minh tu":"Wood","noel":"Wood","tunm":"Wood","wi- bui kien thuc (nick) ojs-iv qs xo ph60 fp00 vi00 pp0.0":"Wind","bui kien thuc":"Wind","nick":"Wind","thucbk":"Wind","wa- duong dai phi (fox)- xo so-iii ph:6 fp:0.0 vi:0.0 pp:0.0":"Water","duong dai phi":"Water","fox":"Water","phidd":"Water","f- tran hoang dat (kelbin) so-iii":"Fire","tran hoang dat":"Fire","kelbin":"Fire","datth":"Fire","wo- vo ngoc quan (kayn) xo ojs-iv qs ph:4.0 vi:90 pp:8.0 vr:120":"Wood","vo ngoc quan":"Wood","kayn":"Wood","quanvn":"Wood","l- tran le thanh xuan (kieran) - xo/sc so-iii qs  ph:4.2 i.t pp:0.0":"Light","tran le thanh xuan":"Light","kieran":"Light","xuantlt":"Light","e- tran quang huy (adam tran) xo so-iii qs":"Earth","tran quang huy":"Earth","adam tran":"Earth","huytq":"Earth","wa- tran vinh (rocky) so-iii ph:5.0 fp:0.0 vi:0.0 pp:0.0":"Water","tran vinh":"Water","rocky":"Water","vinht":"Water","wa- nguyen tan nam (basil) so-iii ph:4.6 fp:i.t vi:090 pp:i.t":"Water","nguyen tan nam":"Water","basil":"Water","namnt":"Water","m- nguyen van thiep (low) so-iii qs ph:4.5 fp:0.0 vi:0.0 pp:0.0":"Metal","nguyen van thiep":"Metal","low":"Metal","thiepnv":"Metal","f- dinh thiem thuan (ben ) so-iii":"Fire","dinh thiem thuan":"Fire","ben":"Fire","thuandt":"Fire","wo- nguyen kim hoang nhi so-iii ph:4.3 fp:0.0 vi:0.0 pp:0.0":"Wood","nguyen kim hoang nhi":"Wood","nhinkh":"Wood","f- hang quoc tu (han) so-iii":"Fire","hang quoc tu":"Fire","han":"Fire","tuhq":"Fire","wo- tran thi tuong van (yun) xo so-iii ph:5.0 fp:0.0 vi:090 pp:0.0":"Wood","tran thi tuong van":"Wood","yun":"Wood","vanttt":"Wood","wo- ly chi vinh (zyn) so-iii ph:4.3 pp:8.0":"Wood","ly chi vinh":"Wood","zyn":"Wood","vinhlc":"Wood","m- ma thi nguyet (moon) so-iii ph:5.9 fp:0.0 vi:0.0 pp:0.0":"Metal","ma thi nguyet":"Metal","moon":"Metal","nguyetmt":"Metal","stt- nguyen thanh hoang (aaron) xo so-iii":"Stone","nguyen thanh hoang":"Stone","aaron":"Stone","hoangnt":"Stone","f- tran thi ngoc quynh (jp) so-iii ph:5.0 fp:0.0 vi:0.0 pp:20.0":"Fire","tran thi ngoc quynh":"Fire","jp":"Fire","quynhttn":"Fire","e- hoang xuan long (logan) so-iii":"Earth","hoang xuan long":"Earth","logan":"Earth","longhx":"Earth","wi- nguyen hoang minh (mike) op-ii fp:30":"Wind","nguyen hoang minh":"Wind","mike":"Wind","minhnh":"Wind","f- le anh kiet (kimon) op-ii":"Fire","le anh kiet":"Fire","kimon":"Fire","kietla":"Fire","e- le khang (bean) op-ii fp:30":"Earth","le khang":"Earth","bean":"Earth","khangl":"Earth","wo- bui dinh triet (boi) op-ii ph:4.6 vi:0.0":"Wood","bui dinh triet":"Wood","boi":"Wood","trietbd":"Wood","m- tran thuy lam (lacie) xo op-ii ph:6.3":"Metal","tran thuy lam":"Metal","lacie":"Metal","lamtt":"Metal","e- tran dinh tai (luther) op-ii- ph: 5.0  vi: 90":"Earth","tran dinh tai":"Earth","luther":"Earth","taitd":"Earth","l- tran thi nhat linh (chloe) - op-ii ph:7.2 pp:20.0":"Light","tran thi nhat linh":"Light","chloe":"Light","linhttn":"Light","wi- tran hoang long (august) jo-i.t":"Wind","tran hoang long":"Wind","august":"Wind","longth":"Wind","wo- hong my linh (layla) op-ii ph: 6.4":"Wood","hong my linh":"Wood","layla":"Wood","linhhm":"Wood","m- truong minh phuong (anist) jo-i.t":"Metal","truong minh phuong":"Metal","anist":"Metal","phuongtm":"Metal","m- pham dinh huu (som) jo-i ph:6.0":"Metal","pham dinh huu":"Metal","som":"Metal","huupd":"Metal","wo- tran nguyen gia huy (hiro) jo-i ph:7.7 fp:0 pp:0":"Wood","tran nguyen gia huy":"Wood","hiro":"Wood","huytng":"Wood","wo- ton thi anh truc (tracy) jo-i ph:0.0 fp:040 vi:0.0 pp:0.0 vs:00 vr:00":"Wood","ton thi anh truc":"Wood","tracy":"Wood","tructta":"Wood","m- vo thi ai nhu (kim) jo-i.t":"Metal","vo thi ai nhu":"Metal","kim":"Metal","nhuvta":"Metal","m- nguyen thi huynh nhu (ali) jo-i":"Metal","nguyen thi huynh nhu":"Metal","ali":"Metal","nhunth":"Metal","e- nguyen ngoc hai (hejay) jo-i ph:15":"Earth","nguyen ngoc hai":"Earth","hejay":"Earth","hainn":"Earth","wo- nguyen chau huyen mai (bebe) jo-i ph:12.5":"Wood","nguyen chau huyen mai":"Wood","bebe":"Wood","mainch":"Wood","e- du hoang minh thu (nemo) jo-i ph: 7":"Earth","du hoang minh thu":"Earth","nemo":"Earth","thudhm":"Earth","wi- dang thi hao ( lee) jo-i ph:12.0":"Wind","dang thi hao":"Wind","lee":"Wind","haodt":"Wind","l- duong thi phuong trang (kay) jo-i ph: 13":"Light","duong thi phuong trang":"Light","kay":"Light","trangdtp":"Light","l- vo le thanh nhi (paco) jo-i ph:13.0":"Light","vo le thanh nhi":"Light","paco":"Light","nhivlt":"Light","l- nguyen thi cam tien (tinkerbell) jo-i ph:10":"Light","nguyen thi cam tien":"Sky","tinkerbell":"Light","tienntc":"Sky","f- tran nhat minh (mickey) jo-i":"Fire","tran nhat minh":"Fire","mickey":"Fire","minhtn":"Fire","l- dang anh nhat (david)":"Light","dang anh nhat":"Light","david":"Light","nhatda":"Light","l- ha thanh viet (vincent) jo-i ph:10.0":"Light","ha thanh viet":"Light","vincent":"Light","vietht":"Light","wa- nguyen hoang huy (henness) jo-i ph:5.5 fp:i.t vi:i.t pp:i.t":"Water","nguyen hoang huy":"Water","henness":"Water","huynh":"Water","f- phan duc loc (lucas) jo-i":"Fire","phan duc loc":"Fire","lucas":"Fire","locpd":"Fire","wa- tran thanh tung (persie) jo-i fp:35 vs:180 vr:i.t":"Water","tran thanh tung":"Water","persie":"Water","tungtt":"Water","sky- nguyen thi cam tien (tini) ph:14.3":"Sky","tini":"Sky","sky- lam tuong khai (akai) jo ph:9.1":"Sky","lam tuong khai":"Sky","akai":"Sky","khailt":"Sky","sky- nguyen thanh an (ann) jo ph:12.6":"Sky","nguyen thanh an":"Sky","ann":"Sky","annt":"Sky","sky- pham huy hoang (gunn) ph:10":"Sky","pham huy hoang":"Sky","gunn":"Sky","hoangph":"Sky","stt- phan thi thanh van (vanessa) jo-i ph 10":"Stone","phan thi thanh van":"Stone","vanessa":"Stone","vanptt":"Stone","stt- nguyen trong hieu (scosy) jo-i ph 15":"Stone","nguyen trong hieu":"Stone","scosy":"Stone","hieunt":"Stone","stt- ho thi anh nguyet ( aylen ) jo-i ph 15":"Stone","ho thi anh nguyet":"Stone","aylen":"Stone","nguyethta":"Stone","stt- vo minh hieu (liam) jo-i ph 15":"Stone","vo minh hieu":"Stone","liam":"Stone","hieuvm":"Stone","sky- nguyen chi thong (athur) jo ph:13":"Sky","nguyen chi thong":"Sky","athur":"Sky","thongnc":"Sky","sky- vuong hai tran (irene) jo ph:10":"Sky","vuong hai tran":"Sky","irene":"Sky","tranvh":"Sky","sky- tran quyet chien ( diro ) ph:10.2":"Sky","tran quyet chien":"Sky","diro":"Sky","chientq":"Sky","e- nguyen thanh dat (kine)":"Earth","nguyen thanh dat":"Earth","kine":"Earth","datnt":"Earth","wa- nguyen ha my (kitty)jo-i ph:9.5 pp:i.t":"Water","nguyen ha my":"Water","kitty":"Water","mynh":"Water","wa- tran phuong nhi (kyra) jo-i ph:6.2 pp:i.t":"Water","tran phuong nhi":"Water","kyra":"Water","nhitp":"Water","m- nguyen huynh manh lam (kevin) jo-i ph:i.t":"Metal","nguyen huynh manh lam":"Metal","kevin":"Metal","lamnhm":"Metal","wo- ngo phuoc minh tam (sam) jo-i ph:16":"Wood","ngo phuoc minh tam":"Wood","sam":"Wood","tamnpm":"Wood","wi- nguyen thai son (vince)":"Wind","nguyen thai son":"Wind","vince":"Wind","sonnt":"Wind","l- bui cong phuoc ( destel )":"Light","bui cong phuoc":"Light","destel":"Light","phuocbc":"Light","l- nguyen thanh thanh (yund)":"Light","nguyen thanh thanh":"Light","yund":"Light","thanhnt":"Light","l - nguyen ngoc phuong khanh (kaia)":"Light","nguyen ngoc phuong khanh":"Light","kaia":"Light","khanhnnp":"Light","stt- nguyen huynh kim ngan (weeza)":"Stone","nguyen huynh kim ngan":"Stone","weeza":"Stone","ngannhk":"Stone","stt- phan thi kim yen (luna)":"Stone","phan thi kim yen":"Stone","luna":"Stone","yenptk":"Stone","stt- pham hoai nam (nate)":"Stone","pham hoai nam":"Stone","nate":"Stone","namph":"Stone","sky- nguyen hoang long (toma)":"Sky","nguyen hoang long":"Sky","toma":"Sky","longnh":"Sky","hoang tu (ego)":"PM","hoang tu":"PM"};
 
 // Cols 1-23 are 100% backward-compatible with v1-v7; Cols 24-56 store ALL operational SOP fields + raw catch-all JSON!
@@ -618,6 +624,7 @@ function handleNoActionUpdate_(params) {
   var allowedMetrics = {
     client_reply: true, qs_assessment: true, fixing_speed: true,
     qc2_handover: true, qc2_controller: true,
+    quality_deviation: true,
     team_dev: true, qs_dev: true, client_dev: true, dev_labels: true
   };
   if (!allowedMetrics[metric] && !/^[a-z0-9_]{2,40}$/.test(metric)) {
@@ -2999,8 +3006,8 @@ function isMainAssessmentBorderline_(assessStr) {
 
 function fmtSignedLead_(gapSec) {
   if (gapSec === null || gapSec === undefined || isNaN(gapSec)) return '—';
-  if (gapSec >= 0) return fmtDuration_(gapSec) + ' early';
-  return fmtDuration_(Math.abs(gapSec)) + ' late';
+  if (gapSec >= 0) return fmtDuration_(gapSec) + ' before DL';
+  return 'Late ' + fmtDuration_(Math.abs(gapSec));
 }
 
 function analyzeSubtaskForAi56_(sObj, refNow) {
@@ -3684,6 +3691,22 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   var mainByKey = {};
   for (var mbi = 0; mbi < mainRows.length; mbi++) mainByKey[mainRows[mbi].key] = mainRows[mbi];
 
+  var devRoster = { teams: {}, qss: {} };
+  var teamRawSeen = {};
+  var qsRawSeen = {};
+  var addRosterRaw_ = function(teamN, opRawStr, qcCleanStr, qcRawStr) {
+    if (opRawStr && teamN) {
+      if (!devRoster.teams[teamN]) devRoster.teams[teamN] = [];
+      var tk = teamN + '|' + opRawStr;
+      if (!teamRawSeen[tk]) { teamRawSeen[tk] = true; devRoster.teams[teamN].push(opRawStr); }
+    }
+    if (qcRawStr && qcCleanStr && qcCleanStr !== 'Unassigned') {
+      if (!devRoster.qss[qcCleanStr]) devRoster.qss[qcCleanStr] = [];
+      var qk = qcCleanStr + '|' + qcRawStr;
+      if (!qsRawSeen[qk]) { qsRawSeen[qk] = true; devRoster.qss[qcCleanStr].push(qcRawStr); }
+    }
+  };
+
   var subtaskCases = [];
   var subKeysList = Object.keys(subMap);
   for (var si2 = 0; si2 < subKeysList.length; si2++) {
@@ -3762,32 +3785,34 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       }
     }
 
-    // Card 06: Team Deviation (IN-* created in period VN with Responsible Operator)
+    // Card 06 / 07 Subtask Deviations (Team & QS Matrix: requires Responsible Operator; QS Matrix requires both Op & QC per AI56)
     var bTeam = 'none', teamNoActReason = '', teamNoActNote = '', teamNoActAt = '', teamPrevB = '', teamPrevFmt = '';
     if (inCreated && az.opRaw) {
       if (az.isCppDev) bTeam = 'over';
       else if (az.rejectTotal > 0 || /for review/i.test(subR.status || '')) bTeam = 'warning';
       else if (isClosedSub || az.qc2Rounds.length > 0 || az.cppVal !== null) bTeam = 'within';
       else bTeam = 'ongoing';
-      var ovTeam = noActionMap['team_dev::' + sk2];
+      var ovTeam = noActionMap['quality_deviation::' + sk2] || noActionMap['team_dev::' + sk2];
       if (ovTeam) {
         teamPrevB = bTeam; teamPrevFmt = ovTeam.prev_fmt || (az.cppVal !== null ? ('CPP ' + az.cppVal) : subR.status);
         bTeam = 'no_action'; teamNoActReason = 'manual'; teamNoActNote = ovTeam.reason_note || ''; teamNoActAt = ovTeam.marked_at_vn || '';
       }
     }
 
-    // Card 07: QS Deviation (IN-* created in period VN with Quality Controller)
     var bQsDev = 'none', qsdNoActReason = '', qsdNoActNote = '', qsdNoActAt = '', qsdPrevB = '', qsdPrevFmt = '';
-    if (inCreated && az.qcRaw) {
+    if (inCreated && az.opRaw && az.qcRaw) {
+      addRosterRaw_(az.team, az.opRaw, az.qcClean, az.qcRaw);
       if (az.isCppDev) bQsDev = 'over';
       else if (az.isSkipped12s || az.rejectTotal > 0) bQsDev = 'warning';
       else if (isClosedSub || az.qc2Rounds.length > 0) bQsDev = 'within';
       else bQsDev = 'ongoing';
-      var ovQsDev = noActionMap['qs_dev::' + sk2];
+      var ovQsDev = noActionMap['quality_deviation::' + sk2] || noActionMap['qs_dev::' + sk2];
       if (ovQsDev) {
         qsdPrevB = bQsDev; qsdPrevFmt = ovQsDev.prev_fmt || (az.cppVal !== null ? ('CPP ' + az.cppVal) : subR.status);
         bQsDev = 'no_action'; qsdNoActReason = 'manual'; qsdNoActNote = ovQsDev.reason_note || ''; qsdNoActAt = ovQsDev.marked_at_vn || '';
       }
+    } else if (inCreated && az.opRaw) {
+      addRosterRaw_(az.team, az.opRaw, '', '');
     }
 
     if (bDl === 'none' && bCtrl === 'none' && bTeam === 'none' && bQsDev === 'none') continue;
@@ -3872,7 +3897,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
 
     var bCli = isDevM ? 'over' : (isBordM ? 'warning' : ((isClosedM || m2.assessment_points) ? 'within' : 'ongoing'));
     var cliNoActReason = '', cliNoActNote = '', cliNoActAt = '', cliPrevB = '', cliPrevFmt = '';
-    var ovCli = noActionMap['client_dev::' + m2.key];
+    var ovCli = noActionMap['quality_deviation::' + m2.key] || noActionMap['client_dev::' + m2.key];
     if (ovCli) {
       cliPrevB = bCli; cliPrevFmt = ovCli.prev_fmt || (isDevM ? 'Deviation' : (m2.assessment_points || m2.status));
       bCli = 'no_action'; cliNoActReason = 'manual'; cliNoActNote = ovCli.reason_note || ''; cliNoActAt = ovCli.marked_at_vn || '';
@@ -3880,7 +3905,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
 
     var bLbl = isDevM ? (rawLbls.length ? 'over' : 'warning') : ((isClosedM || m2.assessment_points) ? 'within' : 'ongoing');
     var lblNoActReason = '', lblNoActNote = '', lblNoActAt = '', lblPrevB = '', lblPrevFmt = '';
-    var ovLbl = noActionMap['dev_labels::' + m2.key];
+    var ovLbl = noActionMap['quality_deviation::' + m2.key] || noActionMap['dev_labels::' + m2.key];
     if (ovLbl) {
       lblPrevB = bLbl; lblPrevFmt = ovLbl.prev_fmt || (rawLbls.join(', ') || 'No label');
       bLbl = 'no_action'; lblNoActReason = 'manual'; lblNoActNote = ovLbl.reason_note || ''; lblNoActAt = ovLbl.marked_at_vn || '';
@@ -4097,7 +4122,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   }).sort(function(a, b) { return (b.dev - a.dev) || (b.rate - a.rate) || (b.total - a.total); });
   var cdTop = cdBreakdown.length && cdBreakdown[0].dev > 0 ? (cdBreakdown[0].label + ' (' + cdBreakdown[0].dev + ')') : '0 Dev';
 
-  // 09 Deviation Labels
+  // 09 Deviation Labels summary (excluding non-deviation operational labels per AI56)
   var ldOver = countB(mainCases, 'label_dev_bucket', 'over');
   var ldWarn = countB(mainCases, 'label_dev_bucket', 'warning');
   var ldWithin = countB(mainCases, 'label_dev_bucket', 'within');
@@ -4110,9 +4135,10 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   for (var ldi = 0; ldi < mainCases.length; ldi++) {
     var ldc = mainCases[ldi];
     if (ldc.label_dev_bucket !== 'over' && ldc.label_dev_bucket !== 'warning') continue;
-    var lblList = (ldc.labels_arr && ldc.labels_arr.length) ? ldc.labels_arr : ['(No Label)'];
+    var lblList = (ldc.labels_arr && ldc.labels_arr.length) ? ldc.labels_arr : [];
     for (var li2 = 0; li2 < lblList.length; li2++) {
       var lk2 = lblList[li2];
+      if (!lk2 || EXCLUDED_DEV_LABELS_[lk2.toLowerCase()]) continue;
       if (!ldMap[lk2]) ldMap[lk2] = { key: lk2, label: lk2, dev: 0, total: 0 };
       ldMap[lk2].dev++;
       ldMap[lk2].total++;
@@ -4121,6 +4147,7 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
   var ldBreakdown = Object.keys(ldMap).map(function(k) { return ldMap[k]; }).sort(function(a, b) { return (b.dev - a.dev) || a.label.localeCompare(b.label); });
   var ldTop = ldBreakdown.length ? (ldBreakdown[0].label + ' (' + ldBreakdown[0].dev + ')') : '0 Labels';
 
+  var dlLeadStr = dlAvg !== null ? fmtSignedLead_(dlAvg) : 'No handovers';
   var cards = [
     {
       id: 'client_reply', group: 'sop', title: 'Client Comment Reply', target_label: '< 30 min',
@@ -4162,13 +4189,13 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       id: 'qc2_handover', group: 'sop', title: 'QC2 Handover SOP', target_label: '≥ 30m before DL',
       sla_sec: SLA_QC2_HANDOVER_SEC, warn_sec: WARN_QC2_HANDOVER_SEC, unit: '',
       avg_sec: dlAvg !== null ? Math.round(dlAvg * 10) / 10 : null,
-      avg_fmt: dlAvg !== null ? fmtSignedLead_(dlAvg) : 'No handovers',
+      avg_fmt: dlLeadStr,
       compliance_pct: dlPL.pct, light: dlPL.light,
       over_label: '< 30m', warning_label: 'At Risk (30–60m to DL)', within_label: '≥ 30m', ongoing_label: 'WIP',
       over_count: dlOver, warning_count: dlWarn, within_count: dlWithin, ongoing_count: dlOngoing,
       no_action_count: dlNoAct, ongoing_breach: dlOpenBreach,
       total_count: dlOver + dlWarn + dlWithin + dlOngoing,
-      subtitle: dlDoneVals.length + ' QC2 handovers',
+      subtitle: dlAvg !== null ? ('Send QC2 average ' + dlLeadStr) : (dlDoneVals.length + ' QC2 handovers'),
       breakdown_type: 'team', breakdown: dlBreakdown
     },
     {
@@ -4182,56 +4209,21 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       no_action_count: ctNoAct, ongoing_breach: ctOpenBreach,
       total_count: ctOver + ctWarn + ctWithin + ctOngoing,
       skipped_count: ctSkipped,
-      subtitle: ctDoneVals.length + ' QC2 · ' + ctSkipped + ' skipped',
+      subtitle: 'Average QC2 duration · ' + ctDoneVals.length + ' tasks' + (ctSkipped ? (' · ' + ctSkipped + ' skip') : ''),
       breakdown_type: 'qs', breakdown: ctBreakdown
     },
     {
-      id: 'team_dev', group: 'deviation', title: 'Team Deviation', target_label: '≤ 1.75%',
-      target_pct: DEV_TARGET_PCT, dev_pct: tdPct, health_score: devRateToHealth_(tdPct),
-      compliance_pct: tdPct, light: devRateLight_(tdPct),
-      avg_fmt: tdOver + '/' + tdActiveTotal,
-      over_label: 'Dev', warning_label: 'Rework / For review', within_label: 'Clean', ongoing_label: 'Open',
-      over_count: tdOver, warning_count: tdWarn, within_count: tdWithin, ongoing_count: tdOngoing,
-      no_action_count: tdNoAct, ongoing_breach: 0,
-      total_count: tdActiveTotal,
-      subtitle: tdTop,
-      breakdown_type: 'team', breakdown: tdBreakdown
-    },
-    {
-      id: 'qs_dev', group: 'deviation', title: 'QS Deviation', target_label: '≤ 1.75%',
-      target_pct: DEV_TARGET_PCT, dev_pct: qdPct, health_score: devRateToHealth_(qdPct),
-      compliance_pct: qdPct, light: devRateLight_(qdPct),
-      avg_fmt: qdOver + '/' + qdActiveTotal,
-      over_label: 'Dev', warning_label: 'Skip <12s / Rej', within_label: 'Clean', ongoing_label: 'Open',
-      over_count: qdOver, warning_count: qdWarn, within_count: qdWithin, ongoing_count: qdOngoing,
-      no_action_count: qdNoAct, ongoing_breach: 0,
-      total_count: qdActiveTotal,
-      subtitle: qdTop,
-      breakdown_type: 'qs', breakdown: qdBreakdown
-    },
-    {
-      id: 'client_dev', group: 'deviation', title: 'Client Deviation', target_label: '≤ 1.75%',
+      id: 'quality_deviation', group: 'deviation', title: 'Company Deviation', target_label: '< 1.75%',
       target_pct: DEV_TARGET_PCT, dev_pct: cdPct, health_score: devRateToHealth_(cdPct),
       compliance_pct: cdPct, light: devRateLight_(cdPct),
       avg_fmt: cdOver + '/' + cdActiveTotal,
-      over_label: 'Dev', warning_label: 'Borderline', within_label: 'Clean', ongoing_label: 'Open',
-      over_count: cdOver, warning_count: cdWarn, within_count: cdWithin, ongoing_count: cdOngoing,
-      no_action_count: cdNoAct, ongoing_breach: 0,
+      over_label: 'Main', warning_label: 'Sub CPP<0', within_label: 'Clean', ongoing_label: 'Open',
+      over_count: cdOver, warning_count: qdOver, within_count: cdWithin, ongoing_count: cdOngoing,
+      no_action_count: cdNoAct + qdNoAct, ongoing_breach: 0,
       total_count: cdActiveTotal,
-      subtitle: cdTop,
-      breakdown_type: 'client', breakdown: cdBreakdown
-    },
-    {
-      id: 'dev_labels', group: 'deviation', title: 'Deviation Labels', target_label: '≤ 1.75%',
-      target_pct: DEV_TARGET_PCT, dev_pct: ldPct, health_score: devRateToHealth_(ldPct),
-      compliance_pct: ldPct, light: devRateLight_(ldPct),
-      avg_fmt: ldDevTotal + '/' + ldActiveTotal,
-      over_label: 'Labeled', warning_label: 'No Label', within_label: 'Clean', ongoing_label: 'Open',
-      over_count: ldOver, warning_count: ldWarn, within_count: ldWithin, ongoing_count: ldOngoing,
-      no_action_count: ldNoAct, ongoing_breach: 0,
-      total_count: ldActiveTotal,
-      subtitle: ldTop,
-      breakdown_type: 'label', breakdown: ldBreakdown
+      sub_dev_count: qdOver, sub_total_count: qdActiveTotal, sub_dev_pct: qdPct,
+      top_label: ldTop, top_client: cdTop, top_team: tdTop, top_qs: qdTop,
+      subtitle: 'Sub CPP<0: ' + qdOver + '/' + qdActiveTotal + ' (' + qdPct + '%)'
     }
   ];
 
@@ -4277,7 +4269,8 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     cards: cards,
     cases: mergedList,
     subtask_cases: subtaskCases,
-    main_cases: mainCases
+    main_cases: mainCases,
+    dev_roster: devRoster
   };
 }
 

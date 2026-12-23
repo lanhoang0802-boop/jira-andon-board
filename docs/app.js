@@ -21,6 +21,8 @@ const STATE = {
   activeMetric: 'client_reply',
   activeBucket: 'all',   // all | over | warning | within | ongoing | no_action
   breakdownFilter: 'all',
+  devTab: 'all',         // all | t0 | t1 | t2 | t3 | t5 | t6 | cases
+  devInspectScope: 'deviations', // deviations | main_dev | sub_dev | no_action | all
   expandedCases: new Set(), // Details rows are COLLAPSED by default for single-line high-density overview
   peekCardId: null,         // Card currently expanded via 3-second hold peek
   focusCaseKey: null,       // Direct deep-link target (e.g. IPG-70100 or IN-523930)
@@ -32,16 +34,20 @@ const STATE = {
   loading: false,
 };
 
+const REPORT_TEAMS = ['Earth', 'Fire', 'Light', 'Metal', 'Sky', 'Stone', 'Water', 'Wind', 'Wood', 'PM'];
+const EXCLUDED_DEV_LABELS = new Set(['communication', 'amendment', 'borderline', 'gnpa', 'styleassessment', 'style assessment']);
+
 const METRIC_CFG = {
-  client_reply:   { dataset: 'cases',         bKey: 'reply_bucket',      fKey: 'reply_fmt',        rKey: 'reply_no_action_reason',    nKey: 'reply_no_action_note',    aKey: 'reply_no_action_at_vn',    pbKey: 'reply_prev_bucket',      pfKey: 'reply_prev_fmt',      origKey: '_orig_reply',      label: 'Client Reply SLA',       preferSubtask: false },
-  qs_assessment:  { dataset: 'cases',         bKey: 'qs_bucket',         fKey: 'qs_fmt',           rKey: 'qs_no_action_reason',       nKey: 'qs_no_action_note',       aKey: 'qs_no_action_at_vn',       pbKey: 'qs_prev_bucket',         pfKey: 'qs_prev_fmt',         origKey: '_orig_qs',         label: 'QS Assessment SLA',      preferSubtask: false },
-  fixing_speed:   { dataset: 'cases',         bKey: 'fix_bucket',        fKey: 'fix_speed_fmt',    rKey: 'fix_no_action_reason',      nKey: 'fix_no_action_note',      aKey: 'fix_no_action_at_vn',      pbKey: 'fix_prev_bucket',        pfKey: 'fix_prev_fmt',        origKey: '_orig_fix',        label: 'Fixing Speed SLA',       preferSubtask: true },
-  qc2_handover:   { dataset: 'subtask_cases', bKey: 'qc2_dl_bucket',     fKey: 'qc2_dl_fmt',       rKey: 'qc2_dl_no_action_reason',   nKey: 'qc2_dl_no_action_note',   aKey: 'qc2_dl_no_action_at_vn',   pbKey: 'qc2_dl_prev_bucket',     pfKey: 'qc2_dl_prev_fmt',     origKey: '_orig_qc2_dl',     label: 'QC2 Handover SOP',       preferSubtask: true },
-  qc2_controller: { dataset: 'subtask_cases', bKey: 'qc2_ctrl_bucket',   fKey: 'qc2_ctrl_fmt',     rKey: 'qc2_ctrl_no_action_reason', nKey: 'qc2_ctrl_no_action_note', aKey: 'qc2_ctrl_no_action_at_vn', pbKey: 'qc2_ctrl_prev_bucket',   pfKey: 'qc2_ctrl_prev_fmt',   origKey: '_orig_qc2_ctrl',   label: 'Quality Controller SOP', preferSubtask: true },
-  team_dev:       { dataset: 'subtask_cases', bKey: 'team_dev_bucket',   fKey: 'team_dev_prev_fmt',rKey: 'team_dev_no_action_reason', nKey: 'team_dev_no_action_note', aKey: 'team_dev_no_action_at_vn', pbKey: 'team_dev_prev_bucket',   pfKey: 'team_dev_prev_fmt',   origKey: '_orig_team_dev',   label: 'Team Deviation',         preferSubtask: true },
-  qs_dev:         { dataset: 'subtask_cases', bKey: 'qs_dev_bucket',     fKey: 'qs_dev_prev_fmt',  rKey: 'qs_dev_no_action_reason',   nKey: 'qs_dev_no_action_note',   aKey: 'qs_dev_no_action_at_vn',   pbKey: 'qs_dev_prev_bucket',     pfKey: 'qs_dev_prev_fmt',     origKey: '_orig_qs_dev',     label: 'QS Deviation',           preferSubtask: true },
-  client_dev:     { dataset: 'main_cases',    bKey: 'client_dev_bucket', fKey: 'client_dev_prev_fmt',rKey:'client_dev_no_action_reason',nKey:'client_dev_no_action_note',aKey:'client_dev_no_action_at_vn',pbKey:'client_dev_prev_bucket', pfKey:'client_dev_prev_fmt', origKey: '_orig_client_dev', label: 'Client Deviation',       preferSubtask: false },
-  dev_labels:     { dataset: 'main_cases',    bKey: 'label_dev_bucket',  fKey: 'label_dev_prev_fmt',rKey: 'label_dev_no_action_reason',nKey:'label_dev_no_action_note',aKey: 'label_dev_no_action_at_vn',pbKey:'label_dev_prev_bucket',  pfKey: 'label_dev_prev_fmt',  origKey: '_orig_label_dev',  label: 'Deviation Labels',       preferSubtask: false },
+  client_reply:      { dataset: 'cases',         bKey: 'reply_bucket',      fKey: 'reply_fmt',           rKey: 'reply_no_action_reason',      nKey: 'reply_no_action_note',      aKey: 'reply_no_action_at_vn',      pbKey: 'reply_prev_bucket',      pfKey: 'reply_prev_fmt',      origKey: '_orig_reply',      label: 'Client Reply SLA',       preferSubtask: false },
+  qs_assessment:     { dataset: 'cases',         bKey: 'qs_bucket',         fKey: 'qs_fmt',              rKey: 'qs_no_action_reason',         nKey: 'qs_no_action_note',         aKey: 'qs_no_action_at_vn',         pbKey: 'qs_prev_bucket',         pfKey: 'qs_prev_fmt',         origKey: '_orig_qs',         label: 'QS Assessment SLA',      preferSubtask: false },
+  fixing_speed:      { dataset: 'cases',         bKey: 'fix_bucket',        fKey: 'fix_speed_fmt',       rKey: 'fix_no_action_reason',        nKey: 'fix_no_action_note',        aKey: 'fix_no_action_at_vn',        pbKey: 'fix_prev_bucket',        pfKey: 'fix_prev_fmt',        origKey: '_orig_fix',        label: 'Fixing Speed SLA',       preferSubtask: true },
+  qc2_handover:      { dataset: 'subtask_cases', bKey: 'qc2_dl_bucket',     fKey: 'qc2_dl_fmt',          rKey: 'qc2_dl_no_action_reason',     nKey: 'qc2_dl_no_action_note',     aKey: 'qc2_dl_no_action_at_vn',     pbKey: 'qc2_dl_prev_bucket',     pfKey: 'qc2_dl_prev_fmt',     origKey: '_orig_qc2_dl',     label: 'QC2 Handover SOP',       preferSubtask: true },
+  qc2_controller:    { dataset: 'subtask_cases', bKey: 'qc2_ctrl_bucket',   fKey: 'qc2_ctrl_fmt',        rKey: 'qc2_ctrl_no_action_reason',   nKey: 'qc2_ctrl_no_action_note',   aKey: 'qc2_ctrl_no_action_at_vn',   pbKey: 'qc2_ctrl_prev_bucket',   pfKey: 'qc2_ctrl_prev_fmt',   origKey: '_orig_qc2_ctrl',   label: 'Quality Controller SOP', preferSubtask: true },
+  quality_deviation: { dataset: 'deviation_all', bKey: 'client_dev_bucket', fKey: 'client_dev_prev_fmt', rKey: 'client_dev_no_action_reason', nKey: 'client_dev_no_action_note', aKey: 'client_dev_no_action_at_vn', pbKey: 'client_dev_prev_bucket', pfKey: 'client_dev_prev_fmt', origKey: '_orig_qdev',       label: 'Company Deviation',      preferSubtask: false },
+  team_dev:          { dataset: 'subtask_cases', bKey: 'team_dev_bucket',   fKey: 'team_dev_prev_fmt',   rKey: 'team_dev_no_action_reason',   nKey: 'team_dev_no_action_note',   aKey: 'team_dev_no_action_at_vn',   pbKey: 'team_dev_prev_bucket',   pfKey: 'team_dev_prev_fmt',   origKey: '_orig_team_dev',   label: 'Team Deviation',         preferSubtask: true },
+  qs_dev:            { dataset: 'subtask_cases', bKey: 'qs_dev_bucket',     fKey: 'qs_dev_prev_fmt',     rKey: 'qs_dev_no_action_reason',     nKey: 'qs_dev_no_action_note',     aKey: 'qs_dev_no_action_at_vn',     pbKey: 'qs_dev_prev_bucket',     pfKey: 'qs_dev_prev_fmt',     origKey: '_orig_qs_dev',     label: 'QS Deviation',           preferSubtask: true },
+  client_dev:        { dataset: 'main_cases',    bKey: 'client_dev_bucket', fKey: 'client_dev_prev_fmt', rKey: 'client_dev_no_action_reason', nKey: 'client_dev_no_action_note', aKey: 'client_dev_no_action_at_vn', pbKey: 'client_dev_prev_bucket', pfKey: 'client_dev_prev_fmt', origKey: '_orig_client_dev', label: 'Client Deviation',       preferSubtask: false },
+  dev_labels:        { dataset: 'main_cases',    bKey: 'label_dev_bucket',  fKey: 'label_dev_prev_fmt',  rKey: 'label_dev_no_action_reason',  nKey: 'label_dev_no_action_note',  aKey: 'label_dev_no_action_at_vn',  pbKey: 'label_dev_prev_bucket',  pfKey: 'label_dev_prev_fmt',  origKey: '_orig_label_dev',  label: 'Deviation Labels',       preferSubtask: false },
 };
 
 function caseJiraUrl(c) {
@@ -54,21 +60,35 @@ function caseSubUrl(c) {
 }
 
 function getMetricDataset(metricId) {
-  const cfg = METRIC_CFG[metricId || STATE.activeMetric];
+  const m = metricId || STATE.activeMetric;
+  if (m === 'quality_deviation') {
+    const mc = (STATE.payload && Array.isArray(STATE.payload.main_cases)) ? STATE.payload.main_cases : [];
+    const sc = (STATE.payload && Array.isArray(STATE.payload.subtask_cases)) ? STATE.payload.subtask_cases : [];
+    return [...mc, ...sc];
+  }
+  const cfg = METRIC_CFG[m];
   const dsKey = cfg ? cfg.dataset : 'cases';
   return (STATE.payload && Array.isArray(STATE.payload[dsKey])) ? STATE.payload[dsKey] : [];
 }
 
 function findCaseById(caseId, metricId = null) {
-  if (metricId) {
+  const p = STATE.payload || {};
+  if (metricId && metricId !== 'quality_deviation') {
     const mHit = getMetricDataset(metricId).find(x => x.case_id === caseId);
     if (mHit) return mHit;
   }
-  const p = STATE.payload || {};
   return (p.cases || []).find(x => x.case_id === caseId)
-      || (p.subtask_cases || []).find(x => x.case_id === caseId)
       || (p.main_cases || []).find(x => x.case_id === caseId)
+      || (p.subtask_cases || []).find(x => x.case_id === caseId)
       || null;
+}
+
+function resolveCaseCfg(c, metricId) {
+  if (metricId === 'quality_deviation') {
+    const isSub = c && c.team_dev_bucket !== undefined && c.client_dev_bucket === undefined;
+    return isSub ? METRIC_CFG.team_dev : METRIC_CFG.client_dev;
+  }
+  return METRIC_CFG[metricId] || METRIC_CFG.client_reply;
 }
 
 // ---------------------------------------------------------------------------
@@ -664,7 +684,7 @@ function exportCsv() {
   }
   const isFilteredDetails = STATE.view === 'details';
   const metric = STATE.activeMetric;
-  const isNewMetric = isFilteredDetails && ['qc2_handover', 'qc2_controller', 'team_dev', 'qs_dev', 'client_dev', 'dev_labels'].includes(metric);
+  const isNewMetric = isFilteredDetails && ['qc2_handover', 'qc2_controller', 'quality_deviation', 'team_dev', 'qs_dev', 'client_dev', 'dev_labels'].includes(metric);
   const cases = isFilteredDetails ? getFilteredCases() : (STATE.payload?.cases || []);
   if (!cases.length) {
     showNotice('No cases in current view to export.', 'info');
@@ -678,16 +698,28 @@ function exportCsv() {
 
   if (isNewMetric) {
     const isMainM = (metric === 'client_dev' || metric === 'dev_labels');
-    const headers = isMainM
-      ? ['#', 'Created (VN)', 'Task ID', 'Linked Subtask', 'Client', 'Status', 'Assessment Points', 'Labels', 'Team', 'Operator', 'Quality Controller', 'Bucket', 'No Action Archive Info', 'Main Jira URL', 'Andon Direct Link']
-      : ['#', 'Created (VN)', 'Sub-task ID', 'Task ID', 'Team', 'Operator', 'Quality Controller', 'Client', 'Status', 'Deadline (VN)', 'First QC2 (VN)', 'Handover Gap', 'QC2 Total', 'QC2 Active', 'QC2 Wait', 'Photos', 'Sec/Photo', 'Skipped <12s', 'CPP', 'Rejects', 'Labels', 'Bucket', 'No Action Archive Info', 'Sub-task Jira URL', 'Andon Direct Link'];
+    const isUnifiedDev = (metric === 'quality_deviation');
+    const headers = isUnifiedDev
+      ? ['#', 'Scope', 'Created (VN)', 'Task ID', 'Sub-task ID', 'Team', 'Operator', 'Quality Controller', 'Client', 'Status', 'Assessment / CPP', 'Labels', 'Bucket', 'No Action Archive Info', 'Jira URL', 'Andon Direct Link']
+      : (isMainM
+        ? ['#', 'Created (VN)', 'Task ID', 'Linked Subtask', 'Client', 'Status', 'Assessment Points', 'Labels', 'Team', 'Operator', 'Quality Controller', 'Bucket', 'No Action Archive Info', 'Main Jira URL', 'Andon Direct Link']
+        : ['#', 'Created (VN)', 'Sub-task ID', 'Task ID', 'Team', 'Operator', 'Quality Controller', 'Client', 'Status', 'Deadline (VN)', 'First QC2 (VN)', 'Handover Gap', 'QC2 Total', 'QC2 Active', 'QC2 Wait', 'Photos', 'Sec/Photo', 'Skipped <12s', 'CPP', 'Rejects', 'Labels', 'Bucket', 'No Action Archive Info', 'Sub-task Jira URL', 'Andon Direct Link']);
     const lines = [headers.map(csvEsc).join(',')];
     cases.forEach((c, idx) => {
       const b = getMetricBucketForCase(c, metric);
-      const cfg = METRIC_CFG[metric];
+      const cfg = resolveCaseCfg(c, metric);
       const noActInfo = b === 'no_action' ? `${c[cfg.rKey] || 'manual'}${c[cfg.nKey] ? ' (' + c[cfg.nKey] + ')' : ''}` : '';
       const deepHash = buildDeepLinkHash({ view: 'details', metric, bucket: STATE.activeBucket, focusKey: c.case_id || c.task_id });
-      if (isMainM) {
+      if (isUnifiedDev) {
+        const isSub = c.team_dev_bucket !== undefined && c.client_dev_bucket === undefined;
+        lines.push([
+          idx + 1, isSub ? 'Sub-task (IN)' : 'Main Task (Assignment)', c.created_vn || c.created_date_vn || '',
+          c.task_id || '', c.subtask_id && c.subtask_id !== '—' ? c.subtask_id : '',
+          c.team || '', c.operator || '', c.quality_controller || '', c.client_tag || '', c.status || '',
+          isSub ? (c.cpp != null ? `CPP ${c.cpp}` : '—') : (c.assessment_points || ''), c.labels || '', b, cleanTextForCsv(noActInfo),
+          isSub ? (caseSubUrl(c) || caseJiraUrl(c)) : caseJiraUrl(c), `${basePageUrl}${deepHash}`
+        ].map(csvEsc).join(','));
+      } else if (isMainM) {
         lines.push([
           idx + 1, c.created_vn || c.created_date_vn || '', c.task_id || '', c.subtask_id && c.subtask_id !== '—' ? c.subtask_id : '',
           c.client_tag || '', c.status || '', c.assessment_points || '', c.labels || '',
@@ -1015,7 +1047,7 @@ function applyRouteFromHash(isInitial = false) {
 
   if (r.metric && METRIC_CFG[r.metric]) {
     STATE.view = 'details';
-    STATE.activeMetric = r.metric;
+    STATE.activeMetric = ['team_dev', 'qs_dev', 'client_dev', 'dev_labels'].includes(r.metric) ? 'quality_deviation' : r.metric;
     STATE.activeBucket = normNoActionBucket(r.bucket || 'all');
     STATE.breakdownFilter = 'all';
     STATE.focusCaseKey = r.focusKey || null;
@@ -1101,6 +1133,12 @@ function openMetricDetails(metricId, bucket = 'all', breakdownKey = 'all') {
   STATE.activeMetric = metricId;
   STATE.activeBucket = bucket;
   STATE.breakdownFilter = breakdownKey || 'all';
+  if (metricId === 'quality_deviation') {
+    if (bucket === 'over') { STATE.devTab = 'cases'; STATE.devInspectScope = 'main_dev'; }
+    else if (bucket === 'warning') { STATE.devTab = 'cases'; STATE.devInspectScope = 'sub_dev'; }
+    else if (bucket === 'no_action') { STATE.devTab = 'cases'; STATE.devInspectScope = 'no_action'; }
+    else { STATE.devTab = 'all'; STATE.devInspectScope = 'deviations'; }
+  }
   STATE.focusCaseKey = null;
   STATE.expandedCases.clear(); // Always open Details in clean Collapse All single-line overview
   document.getElementById('viewOverview').style.display = 'none';
@@ -1238,9 +1276,9 @@ function buildSingleOverviewCardHtml(card, idx) {
   const isPeekLocked = STATE.peekCardId === card.id;
   const peekCls = isPeekLocked ? 'is-peek-full is-peek-locked' : '';
   const mainPctDisplay = isDev ? `${Number(card.dev_pct || 0).toFixed(1)}%` : `${healthPct}%`;
-  const mainPctTip = isDev ? `Deviation rate: ${card.dev_pct}% (Target ≤ 1.75%)` : `On-time SLA rate: ${healthPct}%`;
+  const mainPctTip = isDev ? `Company Main Deviation rate: ${card.dev_pct}% (Target < 1.75%)` : `On-time SLA rate: ${healthPct}%`;
   const wipSqLabel = isDev ? 'Open' : 'WIP';
-  const warnSqLabel = (card.id === 'qs_dev') ? 'Skip' : 'Risk';
+  const warnSqLabel = (card.id === 'quality_deviation') ? 'Sub' : ((card.id === 'qs_dev') ? 'Skip' : 'Risk');
 
   return `
     <article class="metric-card ${col.fgClass} ${stateCls} ${peekCls}" data-card-id="${esc(card.id)}" style="${cardStyle}" oncontextmenu="return false;">
@@ -1344,23 +1382,58 @@ function buildStandbyCardHtml(slotIdx) {
     </article>`;
 }
 
-function renderOverviewCards() {
-  const cards = STATE.payload?.cards || [];
-  const grid = document.getElementById('cardsGrid');
-  grid.classList.remove('has-sections');
+function normalizePayloadCards(payload) {
+  if (!payload || !Array.isArray(payload.cards)) return [];
+  const raw = payload.cards;
+  const nonDev = raw.filter(c => !['team_dev', 'qs_dev', 'client_dev', 'dev_labels'].includes(c.id));
+  const hasMerged = nonDev.some(c => c.id === 'quality_deviation');
+  if (!hasMerged && raw.some(c => c.id === 'client_dev' || c.id === 'team_dev')) {
+    const cli = raw.find(c => c.id === 'client_dev') || {};
+    const qsd = raw.find(c => c.id === 'qs_dev') || {};
+    nonDev.push({
+      id: 'quality_deviation', group: 'deviation', title: 'Company Deviation', target_label: '< 1.75%',
+      target_pct: 1.75, dev_pct: cli.dev_pct || 0, health_score: cli.health_score ?? 100,
+      compliance_pct: cli.dev_pct || 0, light: cli.light || 'green',
+      avg_fmt: cli.avg_fmt || '0/0',
+      over_label: 'Main', warning_label: 'Sub CPP<0', within_label: 'Clean', ongoing_label: 'Open',
+      over_count: cli.over_count || 0, warning_count: qsd.over_count || 0, within_count: cli.within_count || 0, ongoing_count: cli.ongoing_count || 0,
+      no_action_count: (cli.no_action_count || 0) + (qsd.no_action_count || 0), ongoing_breach: 0,
+      total_count: cli.total_count || 0,
+      sub_dev_count: qsd.over_count || 0, sub_total_count: qsd.total_count || 0, sub_dev_pct: qsd.dev_pct || 0,
+      subtitle: `Sub CPP<0: ${qsd.over_count || 0}/${qsd.total_count || 0} (${qsd.dev_pct || 0}%)`
+    });
+  }
 
-  // Safeguard: compute qc2_handover average cleanly if backend payload had null from closed-without-QC2 items
-  const dlCard = cards.find(c => c.id === 'qc2_handover');
-  if (dlCard && dlCard.avg_sec == null && Array.isArray(STATE.payload?.subtask_cases)) {
-    const gaps = STATE.payload.subtask_cases
-      .filter(x => x.qc2_dl_done && ['over', 'within'].includes(normNoActionBucket(x.qc2_dl_bucket)) && typeof x.qc2_dl_gap_sec === 'number' && !isNaN(x.qc2_dl_gap_sec))
-      .map(x => x.qc2_dl_gap_sec);
-    if (gaps.length) {
-      const avgG = gaps.reduce((a, b) => a + b, 0) / gaps.length;
-      dlCard.avg_sec = Math.round(avgG * 10) / 10;
-      dlCard.avg_fmt = avgG >= 0 ? `${fmtSec(avgG)} early` : `${fmtSec(Math.abs(avgG))} late`;
+  // Format Card 04 (Send QC2 avg before deadline) & Card 05 (Average QC2 duration) consistently
+  const dlCard = nonDev.find(c => c.id === 'qc2_handover');
+  if (dlCard) {
+    if (dlCard.avg_sec == null && Array.isArray(payload.subtask_cases)) {
+      const gaps = payload.subtask_cases
+        .filter(x => x.qc2_dl_done && ['over', 'within'].includes(normNoActionBucket(x.qc2_dl_bucket)) && typeof x.qc2_dl_gap_sec === 'number' && !isNaN(x.qc2_dl_gap_sec))
+        .map(x => x.qc2_dl_gap_sec);
+      if (gaps.length) {
+        dlCard.avg_sec = Math.round((gaps.reduce((a, b) => a + b, 0) / gaps.length) * 10) / 10;
+      }
+    }
+    if (dlCard.avg_sec != null) {
+      const leadTxt = dlCard.avg_sec >= 0 ? `${fmtSec(dlCard.avg_sec)} before DL` : `Late ${fmtSec(Math.abs(dlCard.avg_sec))}`;
+      dlCard.avg_fmt = leadTxt;
+      dlCard.subtitle = `Send QC2 average ${leadTxt}`;
     }
   }
+  const ctCard = nonDev.find(c => c.id === 'qc2_controller');
+  if (ctCard && ctCard.avg_sec != null) {
+    const cntTxt = String(ctCard.subtitle || '').replace(/^Average QC2 duration\s*·\s*/i, '');
+    ctCard.subtitle = `Average QC2 duration · ${cntTxt}`;
+  }
+  payload.cards = nonDev;
+  return nonDev;
+}
+
+function renderOverviewCards() {
+  const cards = normalizePayloadCards(STATE.payload);
+  const grid = document.getElementById('cardsGrid');
+  grid.classList.remove('has-sections');
 
   const chassisW = grid.parentElement ? (grid.parentElement.clientWidth - 28) : (grid.clientWidth || 1200);
   const layout = chooseBalancedGridLayout(cards.length, chassisW);
@@ -1555,6 +1628,10 @@ function bindOverviewCardPeekHandlers() {
 // Rendering: Details Interface
 // ---------------------------------------------------------------------------
 function getMetricBucketForCase(c, metricId) {
+  if (metricId === 'quality_deviation') {
+    const isSub = c && c.team_dev_bucket !== undefined && c.client_dev_bucket === undefined;
+    return normNoActionBucket(isSub ? c.qs_dev_bucket : c.client_dev_bucket);
+  }
   const cfg = METRIC_CFG[metricId];
   return cfg ? normNoActionBucket(c[cfg.bKey]) : 'none';
 }
@@ -1613,21 +1690,486 @@ function renderDetailsBreakdown(card) {
   `;
 }
 
+// ===========================================================================
+// AI56 QUALITY DEVIATION MULTI-TABLE ENGINE (CARD 06 · UNIFIED VN TIME)
+// ===========================================================================
+function vnDayBoundsToOsloJql(startVn, endVn) {
+  const fmtOslo = (isoStr) => {
+    try {
+      const dt = new Date(isoStr);
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Oslo',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hour12: false
+      }).formatToParts(dt);
+      const m = {};
+      parts.forEach(p => { m[p.type] = p.value; });
+      const hh = m.hour === '24' ? '00' : m.hour;
+      return `${m.year}-${m.month}-${m.day} ${hh}:${m.minute}`;
+    } catch (e) {
+      return `${isoStr.slice(0, 10)} 00:00`;
+    }
+  };
+  return {
+    sStr: fmtOslo(`${startVn}T00:00:00+07:00`),
+    eStr: fmtOslo(`${endVn}T23:59:59+07:00`)
+  };
+}
+
+function buildMainJqlUrl(sVn, eVn, opts = {}) {
+  const { sStr, eStr } = vnDayBoundsToOsloJql(sVn, eVn);
+  let jql = `created >= "${sStr}" and created <= "${eStr}" and type = Assignment`;
+  if (opts.devOnly !== false) jql += ' and "Assessment point[Checkboxes]" in ("Deviation")';
+  if (opts.label) {
+    jql += ` and labels in ("${String(opts.label).replace(/"/g, '')}")`;
+  } else if (opts.client) {
+    const clean = String(opts.client).trim().replace(/"/g, '');
+    const hy = clean.replace(/ /g, '-');
+    const sp = clean.replace(/-/g, ' ');
+    const lSet = Array.from(new Set([clean, hy, sp])).map(x => `"${x}"`).join(', ');
+    jql += ` and ("Client TAG[Short text]" ~ "${clean}" or "Client[Labels]" in (${lSet}))`;
+  }
+  return `${JIRA_BASE_URL}/issues/?jql=${encodeURIComponent(jql)}`;
+}
+
+function buildSubtaskJqlUrl(sVn, eVn, opts = {}) {
+  const { sStr, eStr } = vnDayBoundsToOsloJql(sVn, eVn);
+  const roster = STATE.payload?.dev_roster || { teams: {}, qss: {} };
+  const cppClause = opts.isCppOnly ? ' and "CPP[Dropdown]" in (-1, -2, -3, -4)' : '';
+  const members = (opts.team && opts.team !== 'Total') ? (roster.teams?.[opts.team] || []) : [];
+  const qcs = (opts.qs && opts.qs !== 'Total') ? (roster.qss?.[opts.qs] || [opts.qs]) : [];
+
+  let jql = '';
+  if (qcs.length) {
+    const qcList = qcs.map(q => `"${String(q).replace(/"/g, '\"')}"`).join(', ');
+    const opClause = members.length
+      ? ` and "Responsible Operator ..  [User Picker (single user)]" in (${members.map(m => `"${String(m).replace(/"/g, '\"')}"`).join(', ')})`
+      : '';
+    jql = `created >= "${sStr}" and created <= "${eStr}" and project = "Internal Production" and "Quality Controller[User Picker (single user)]" in (${qcList})${cppClause}${opClause}`;
+  } else if (members.length) {
+    const mList = members.map(m => `"${String(m).replace(/"/g, '\"')}"`).join(', ');
+    jql = `created >= "${sStr}" and created <= "${eStr}" and project = "Internal Production" and "Quality Controller[User Picker (single user)]" IS NOT EMPTY${cppClause} and "Responsible Operator ..  [User Picker (single user)]" in (${mList})`;
+  } else {
+    jql = `created >= "${sStr}" and created <= "${eStr}" and project = "Internal Production" and "Quality Controller[User Picker (single user)]" IS NOT EMPTY and "Responsible Operator ..  [User Picker (single user)]" IS NOT EMPTY${cppClause}`;
+  }
+  return `${JIRA_BASE_URL}/issues/?jql=${encodeURIComponent(jql)}`;
+}
+
+function addDaysVnStr(ymd, delta) {
+  const p = ymd.split('-').map(Number);
+  const d = new Date(Date.UTC(p[0], p[1] - 1, p[2] + delta));
+  return d.toISOString().slice(0, 10);
+}
+
+function fmtDdMm(ymd) {
+  return `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}`;
+}
+
+function computeDevPeriodSlices(period) {
+  const s = period?.start || vnTodayStr();
+  const e = period?.end || s;
+  if (s === e) {
+    return [{ key: 'p0', label: `Day (${fmtDdMm(s)} VN)`, start: s, end: e, isTotal: true }];
+  }
+  const days = Math.round((new Date(e + 'T00:00:00Z') - new Date(s + 'T00:00:00Z')) / 86400000) + 1;
+  const cols = [];
+  if (days <= 7) {
+    let cur = s;
+    let idx = 1;
+    while (cur <= e && idx <= 7) {
+      cols.push({ key: 'd' + idx, label: fmtDdMm(cur), start: cur, end: cur });
+      cur = addDaysVnStr(cur, 1);
+      idx++;
+    }
+    cols.push({ key: 'tot', label: `Total (${fmtDdMm(s)}-${fmtDdMm(e)})`, start: s, end: e, isTotal: true });
+    return cols;
+  }
+  // Week-bucket columns (W1..Wn + Total) like AI56
+  let cur = s;
+  let wIdx = 1;
+  while (cur <= e && wIdx <= 6) {
+    let wEnd = addDaysVnStr(cur, 6);
+    if (wEnd > e) wEnd = e;
+    cols.push({ key: 'w' + wIdx, label: `W${wIdx} (${fmtDdMm(cur)}-${fmtDdMm(wEnd)})`, start: cur, end: wEnd });
+    cur = addDaysVnStr(wEnd, 1);
+    wIdx++;
+  }
+  cols.push({ key: 'tot', label: `Total (${fmtDdMm(s)}-${fmtDdMm(e)})`, start: s, end: e, isTotal: true });
+  return cols;
+}
+
+function renderQualityDeviationView(card) {
+  const shell = document.getElementById('devTablesShell');
+  const mainCases = (STATE.payload?.main_cases || []).filter(c => normNoActionBucket(c.client_dev_bucket) !== 'no_action');
+  const subCases = (STATE.payload?.subtask_cases || []).filter(c =>
+    normNoActionBucket(c.qs_dev_bucket) !== 'none' && normNoActionBucket(c.qs_dev_bucket) !== 'no_action'
+  );
+  const subTeamAll = (STATE.payload?.subtask_cases || []).filter(c =>
+    normNoActionBucket(c.team_dev_bucket) !== 'none' && normNoActionBucket(c.team_dev_bucket) !== 'no_action'
+  );
+  const subForMatrices = subCases.length ? subCases : subTeamAll;
+
+  const period = STATE.payload?.period || { start: vnTodayStr(), end: vnTodayStr() };
+  const slices = computeDevPeriodSlices(period);
+
+  const mainDevTot = mainCases.filter(c => c.client_dev_bucket === 'over').length;
+  const mainTot = mainCases.length;
+  const mainRate = mainTot > 0 ? (mainDevTot / mainTot * 100) : 0;
+  const mainPassed = mainRate <= 1.75;
+
+  const subDevTot = subForMatrices.filter(c => c.is_cpp_dev).length;
+  const subTot = subForMatrices.length;
+  const subRate = subTot > 0 ? (subDevTot / subTot * 100) : 0;
+  const noActCnt = (STATE.payload?.main_cases || []).filter(c => normNoActionBucket(c.client_dev_bucket) === 'no_action').length
+                 + (STATE.payload?.subtask_cases || []).filter(c => normNoActionBucket(c.team_dev_bucket) === 'no_action' || normNoActionBucket(c.qs_dev_bucket) === 'no_action').length;
+
+  const activeTab = STATE.devTab || 'all';
+  const showSec = (key) => activeTab === 'all' || activeTab === key;
+
+  // --- TABLE 0: Main Task Deviation Rate ---
+  let t0Html = '';
+  if (showSec('t0')) {
+    const heads = slices.map(s => `<th>${esc(s.label)}</th>`).join('');
+    const rowRateCells = slices.map(sl => {
+      const subM = mainCases.filter(c => c.created_date_vn >= sl.start && c.created_date_vn <= sl.end);
+      const tot = subM.length;
+      const dev = subM.filter(c => c.client_dev_bucket === 'over').length;
+      if (!tot) return `<td class="td-center">-</td>`;
+      const r = (dev / tot) * 100;
+      const urlDev = buildMainJqlUrl(sl.start, sl.end, { devOnly: true });
+      const urlTot = buildMainJqlUrl(sl.start, sl.end, { devOnly: false });
+      return `<td class="td-center ${r > 1.75 ? 'cell-high-dev' : ''}">
+        <a href="${esc(urlDev)}" target="_blank" rel="noopener" class="jira-cell-link" title="Open ${dev} Deviation tasks in Jira">${r.toFixed(1)}% (${dev}</a>/<a href="${esc(urlTot)}" target="_blank" rel="noopener" class="jira-cell-link" title="Open all ${tot} Main tasks in Jira">${tot})</a>
+      </td>`;
+    }).join('');
+    const rowTargetCells = slices.map(sl => {
+      const subM = mainCases.filter(c => c.created_date_vn >= sl.start && c.created_date_vn <= sl.end);
+      const tot = subM.length;
+      const dev = subM.filter(c => c.client_dev_bucket === 'over').length;
+      if (!tot) return `<td class="td-center">-</td>`;
+      const ok = ((dev / tot) * 100) <= 1.75;
+      return `<td class="td-center"><span class="${ok ? 'badge-pass' : 'badge-fail'}">${ok ? 'Passed' : 'Failed'}</span></td>`;
+    }).join('');
+    t0Html = `
+      <div class="dev-tbl-card">
+        <div class="dev-tbl-head">
+          <h3 class="dev-tbl-title">Table 0: Main Task Deviation Rate (% Deviation Rate)</h3>
+          <span class="dev-tbl-desc">Dataset: Main Task (<code>type = Assignment</code>, VN Created) · Click numbers to view tasks in Jira</span>
+        </div>
+        <div class="dev-tbl-scroll">
+          <table class="dev-tbl">
+            <thead><tr><th class="th-left">Metric</th>${heads}</tr></thead>
+            <tbody>
+              <tr><td class="td-left"><b>Deviation Rate (%)</b></td>${rowRateCells}</tr>
+              <tr><td class="td-left"><b>Compare with Target (&lt; 1.75%)</b></td>${rowTargetCells}</tr>
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  // --- TABLE 1: Top 5 Main Task Deviations by Label ---
+  let t1Html = '';
+  if (showSec('t1')) {
+    const topsBySlice = slices.map(sl => {
+      const devs = mainCases.filter(c => c.created_date_vn >= sl.start && c.created_date_vn <= sl.end && c.client_dev_bucket === 'over');
+      const cnt = {};
+      devs.forEach(c => {
+        (c.labels_arr || []).forEach(l => {
+          const cl = String(l || '').trim();
+          if (cl && !EXCLUDED_DEV_LABELS.has(cl.toLowerCase())) cnt[cl] = (cnt[cl] || 0) + 1;
+        });
+      });
+      return Object.entries(cnt).sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0])).slice(0, 5);
+    });
+    const maxR = Math.max(3, ...topsBySlice.map(a => a.length));
+    let rowsHtml = '';
+    for (let r = 0; r < maxR; r++) {
+      const cells = slices.map((sl, si) => {
+        const entry = topsBySlice[si][r];
+        if (!entry) return `<td class="td-center">-</td>`;
+        const [lbl, count] = entry;
+        const url = buildMainJqlUrl(sl.start, sl.end, { devOnly: true, label: lbl });
+        return `<td class="td-center">
+          <a href="${esc(url)}" target="_blank" rel="noopener" class="jira-cell-link" title="Open ${lbl} (${count}) in Jira">${esc(lbl)} (${count})</a>
+        </td>`;
+      }).join('');
+      rowsHtml += `<tr><td class="td-left"><b>#${r + 1}</b></td>${cells}</tr>`;
+    }
+    t1Html = `
+      <div class="dev-tbl-card">
+        <div class="dev-tbl-head">
+          <h3 class="dev-tbl-title">Table 1: Top 5 Main Task Quality Deviations by Label</h3>
+          <span class="dev-tbl-desc">Dataset: Main Task (<code>type = Assignment</code>, Deviation · excludes operational tags)</span>
+        </div>
+        <div class="dev-tbl-scroll">
+          <table class="dev-tbl">
+            <thead><tr><th class="th-left">Rank</th>${slices.map(s => `<th>${esc(s.label)}</th>`).join('')}</tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  // --- TABLE 2: Top 3 Main Task Deviations by Client ---
+  let t2Html = '';
+  if (showSec('t2')) {
+    const topsBySlice = slices.map(sl => {
+      const devs = mainCases.filter(c => c.created_date_vn >= sl.start && c.created_date_vn <= sl.end && c.client_dev_bucket === 'over');
+      const cnt = {};
+      devs.forEach(c => {
+        const cli = c.client_tag || 'Other';
+        cnt[cli] = (cnt[cli] || 0) + 1;
+      });
+      return Object.entries(cnt).sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0])).slice(0, 5);
+    });
+    const maxR = Math.max(3, ...topsBySlice.map(a => a.length));
+    let rowsHtml = '';
+    for (let r = 0; r < maxR; r++) {
+      const cells = slices.map((sl, si) => {
+        const entry = topsBySlice[si][r];
+        if (!entry) return `<td class="td-center">-</td>`;
+        const [cli, count] = entry;
+        const url = buildMainJqlUrl(sl.start, sl.end, { devOnly: true, client: cli });
+        return `<td class="td-center">
+          <a href="${esc(url)}" target="_blank" rel="noopener" class="jira-cell-link" title="Open ${cli} (${count}) in Jira">${esc(cli)} (${count})</a>
+        </td>`;
+      }).join('');
+      rowsHtml += `<tr><td class="td-left"><b>#${r + 1}</b></td>${cells}</tr>`;
+    }
+    t2Html = `
+      <div class="dev-tbl-card">
+        <div class="dev-tbl-head">
+          <h3 class="dev-tbl-title">Table 2: Top Main Task Quality Deviations by Client</h3>
+          <span class="dev-tbl-desc">Dataset: Main Task (<code>type = Assignment</code>, Client TAG / Client Label)</span>
+        </div>
+        <div class="dev-tbl-scroll">
+          <table class="dev-tbl">
+            <thead><tr><th class="th-left">Rank</th>${slices.map(s => `<th>${esc(s.label)}</th>`).join('')}</tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  // Team list (AI56 REPORT_TEAMS + Other if non-zero)
+  const teamsList = [...REPORT_TEAMS];
+  if (subForMatrices.some(c => (c.team || 'Other') === 'Other')) teamsList.push('Other');
+
+  // --- TABLE 3: Sub-task Team Quality Matrix (% Deviation Rate per Team) ---
+  let t3Html = '';
+  if (showSec('t3')) {
+    const rowsHtml = teamsList.map(tm => {
+      const cells = slices.map(sl => {
+        const grp = subForMatrices.filter(c => (c.team || 'Other') === tm && c.created_date_vn >= sl.start && c.created_date_vn <= sl.end);
+        if (!grp.length) return `<td class="td-center">-</td>`;
+        const devs = grp.filter(c => c.is_cpp_dev).length;
+        const rate = (devs / grp.length) * 100;
+        const url = buildSubtaskJqlUrl(sl.start, sl.end, { team: tm, isCppOnly: true });
+        return `<td class="td-center ${rate > 1.5 ? 'cell-high-dev' : ''}">
+          <a href="${esc(url)}" target="_blank" rel="noopener" class="jira-cell-link" title="${tm}: ${devs}/${grp.length} CPP<0 in Jira">${rate.toFixed(1)}%</a>
+        </td>`;
+      }).join('');
+      return `<tr><td class="td-left"><b>${esc(tm)}</b></td>${cells}</tr>`;
+    }).join('');
+    t3Html = `
+      <div class="dev-tbl-card">
+        <div class="dev-tbl-head">
+          <h3 class="dev-tbl-title">Table 3: Sub-task Team Quality Matrix (% Deviation Rate per Team)</h3>
+          <span class="dev-tbl-desc">Dataset: Sub-task (<code>project = "Internal Production"</code>, QC &amp; Operator present, <code>CPP &lt; 0</code>) · Red &gt; 1.5%</span>
+        </div>
+        <div class="dev-tbl-scroll">
+          <table class="dev-tbl">
+            <thead><tr><th class="th-left">Team</th>${slices.map(s => `<th>${esc(s.label)}</th>`).join('')}</tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  // --- TABLE 5: Sub-task Team Performance Matrix (CPP <0 & Tasks) ---
+  let t5Html = '';
+  if (showSec('t5')) {
+    const thCols = slices.map(s => `<th>${esc(s.label)} CPP (&lt;0)</th><th>${esc(s.label)} Tasks</th>`).join('');
+    const rowsHtml = teamsList.map(tm => {
+      const cells = slices.map(sl => {
+        const grp = subForMatrices.filter(c => (c.team || 'Other') === tm && c.created_date_vn >= sl.start && c.created_date_vn <= sl.end);
+        const devs = grp.filter(c => c.is_cpp_dev).length;
+        const urlCpp = buildSubtaskJqlUrl(sl.start, sl.end, { team: tm, isCppOnly: true });
+        const urlAll = buildSubtaskJqlUrl(sl.start, sl.end, { team: tm, isCppOnly: false });
+        return `
+          <td class="td-center ${devs > 0 ? 'cell-high-dev' : ''}"><a href="${esc(urlCpp)}" target="_blank" rel="noopener" class="jira-cell-link">${devs}</a></td>
+          <td class="td-center"><a href="${esc(urlAll)}" target="_blank" rel="noopener" class="jira-cell-link">${grp.length}</a></td>`;
+      }).join('');
+      return `<tr><td class="td-left"><b>${esc(tm)}</b></td>${cells}</tr>`;
+    }).join('');
+    const totCells = slices.map(sl => {
+      const grp = subForMatrices.filter(c => c.created_date_vn >= sl.start && c.created_date_vn <= sl.end);
+      const devs = grp.filter(c => c.is_cpp_dev).length;
+      const urlCpp = buildSubtaskJqlUrl(sl.start, sl.end, { team: 'Total', isCppOnly: true });
+      const urlAll = buildSubtaskJqlUrl(sl.start, sl.end, { team: 'Total', isCppOnly: false });
+      return `
+        <td class="td-center"><a href="${esc(urlCpp)}" target="_blank" rel="noopener" class="jira-cell-link">${devs}</a></td>
+        <td class="td-center"><a href="${esc(urlAll)}" target="_blank" rel="noopener" class="jira-cell-link">${grp.length}</a></td>`;
+    }).join('');
+    t5Html = `
+      <div class="dev-tbl-card">
+        <div class="dev-tbl-head">
+          <h3 class="dev-tbl-title">Table 5: Sub-task Team Performance Matrix (CPP Deviations &amp; Task Counts)</h3>
+          <span class="dev-tbl-desc">Dataset: Sub-task (<code>project = IN</code>, <code>CPP &lt; 0</code> &amp; Total Tasks per Team)</span>
+        </div>
+        <div class="dev-tbl-scroll">
+          <table class="dev-tbl">
+            <thead><tr><th class="th-left">Team</th>${thCols}</tr></thead>
+            <tbody>${rowsHtml}<tr class="row-total"><td class="td-left">Total</td>${totCells}</tr></tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  // --- TABLE 6: QS Performance Matrix (Team + Quality Controller) ---
+  let t6Html = '';
+  if (showSec('t6')) {
+    const qsTeams = REPORT_TEAMS.filter(t => t !== 'PM');
+    const thCols = slices.map(s => `<th>${esc(s.label)} CPP</th><th>${esc(s.label)} Tasks</th><th>${esc(s.label)} Dev %</th>`).join('') + `<th>Skip (&lt;12s)</th>`;
+    const qsPairsMap = {};
+    subCases.forEach(c => {
+      const tm = c.team || 'Other';
+      const qs = c.quality_controller || 'Unassigned';
+      if (qs === 'Unassigned' || tm === 'PM') return;
+      const pk = `${tm}::${qs}`;
+      if (!qsPairsMap[pk]) qsPairsMap[pk] = { team: tm, qs, total: 0, dev: 0, skipped: 0 };
+      qsPairsMap[pk].total++;
+      if (c.is_cpp_dev) qsPairsMap[pk].dev++;
+      if (c.qc2_skipped_12s) qsPairsMap[pk].skipped++;
+    });
+    const qsRows = Object.values(qsPairsMap).sort((a, b) => {
+      const ia = qsTeams.indexOf(a.team); const ib = qsTeams.indexOf(b.team);
+      const tCmp = (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      return tCmp || (b.dev - a.dev) || (b.total - a.total) || a.qs.localeCompare(b.qs);
+    });
+    const bodyRows = qsRows.map(r => {
+      const cells = slices.map(sl => {
+        const grp = subCases.filter(c => (c.team || 'Other') === r.team && (c.quality_controller || 'Unassigned') === r.qs && c.created_date_vn >= sl.start && c.created_date_vn <= sl.end);
+        const devs = grp.filter(c => c.is_cpp_dev).length;
+        const rate = grp.length > 0 ? (devs / grp.length * 100) : null;
+        const urlCpp = buildSubtaskJqlUrl(sl.start, sl.end, { team: r.team, qs: r.qs, isCppOnly: true });
+        const urlAll = buildSubtaskJqlUrl(sl.start, sl.end, { team: r.team, qs: r.qs, isCppOnly: false });
+        return `
+          <td class="td-center"><a href="${esc(urlCpp)}" target="_blank" rel="noopener" class="jira-cell-link">${devs}</a></td>
+          <td class="td-center"><a href="${esc(urlAll)}" target="_blank" rel="noopener" class="jira-cell-link">${grp.length}</a></td>
+          <td class="td-center ${rate !== null && rate > 1.5 ? 'cell-high-dev' : ''}">${rate !== null ? rate.toFixed(1) + '%' : '0.0%'}</td>`;
+      }).join('');
+      return `<tr><td class="td-left"><b>${esc(r.team)}</b></td><td class="td-left">${esc(r.qs)}</td>${cells}<td class="td-center">${r.skipped || 0}</td></tr>`;
+    }).join('');
+    t6Html = `
+      <div class="dev-tbl-card">
+        <div class="dev-tbl-head">
+          <h3 class="dev-tbl-title">Table 6: QS Performance (Sub-task Quality Control Breakdown by Team)</h3>
+          <span class="dev-tbl-desc">Dataset: Sub-task (<code>project = IN</code>, by Team &amp; Quality Controller) · Red &gt; 1.5%</span>
+        </div>
+        <div class="dev-tbl-scroll">
+          <table class="dev-tbl">
+            <thead><tr><th class="th-left">Team</th><th class="th-left">QS</th>${thCols}</tr></thead>
+            <tbody>${bodyRows || '<tr><td colspan="20" class="td-center">No QS records in this period.</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  const tabs = [
+    ['all', '📊 All Tables'],
+    ['t0', 'T0: Main Rate'],
+    ['t1', 'T1: Top Labels'],
+    ['t2', 'T2: Top Clients'],
+    ['t3', 'T3: Team %'],
+    ['t5', 'T5: Team Matrix'],
+    ['t6', 'T6: QS Performance'],
+    ['cases', `🔍 Case Inspector (${mainDevTot + subDevTot})`],
+  ];
+  const inspScopes = [
+    ['deviations', `All Deviations (${mainDevTot + subDevTot})`],
+    ['main_dev', `Main Task Dev (${mainDevTot})`],
+    ['sub_dev', `Subtask CPP<0 (${subDevTot})`],
+    ['no_action', `No Action (${noActCnt})`],
+    ['all', `All Tracked (${mainTot + subTot})`],
+  ];
+
+  shell.style.display = 'flex';
+  shell.innerHTML = `
+    <div class="dev-kpi-strip">
+      <div class="dev-kpi-box ${mainPassed ? 'is-green' : (mainRate <= 3.0 ? 'is-amber' : 'is-red')}">
+        <div class="dev-kpi-lbl">Company Main Task Deviation (Target &lt; 1.75%)</div>
+        <div class="dev-kpi-val">${mainRate.toFixed(1)}% <span class="${mainPassed ? 'badge-pass' : 'badge-fail'}">${mainPassed ? 'Passed' : 'Failed'}</span></div>
+        <div class="dev-kpi-sub">${mainDevTot} Deviations / ${mainTot} Main Assignments (VN)</div>
+      </div>
+      <div class="dev-kpi-box ${subRate <= 1.75 ? 'is-green' : (subRate <= 3.0 ? 'is-amber' : 'is-red')}">
+        <div class="dev-kpi-lbl">Sub-task CPP &lt; 0 Rate (Internal Production)</div>
+        <div class="dev-kpi-val">${subRate.toFixed(1)}%</div>
+        <div class="dev-kpi-sub">${subDevTot} CPP&lt;0 / ${subTot} QC&apos;d Subtasks (VN)</div>
+      </div>
+      <div class="dev-kpi-box">
+        <div class="dev-kpi-lbl">Top Deviation Drivers (${esc(period.label || 'VN')})</div>
+        <div class="dev-kpi-val" style="font-size:14.5px;line-height:1.35;">🏷️ ${esc(card.top_label || '—')} · 👤 ${esc(card.top_client || '—')}</div>
+        <div class="dev-kpi-sub">🏢 ${esc(card.top_team || '—')} · 🛡️ ${esc(card.top_qs || '—')}</div>
+      </div>
+    </div>
+
+    <div class="dev-nav-tabs">
+      ${tabs.map(([k, lbl]) => `<button class="dev-tab-btn ${activeTab === k ? 'active' : ''}" type="button" onclick="STATE.devTab='${k}'; renderDetails();">${esc(lbl)}</button>`).join('')}
+    </div>
+
+    ${t0Html}${t1Html}${t2Html}${t3Html}${t5Html}${t6Html}
+
+    <div class="dev-inspector-bar" id="devInspectorAnchor">
+      <span class="dev-inspector-title">Case Inspector &amp; Right-Click &ldquo;No Action&rdquo; Archive:</span>
+      <div style="display:flex;flex-wrap:wrap;gap:5px;">
+        ${inspScopes.map(([k, lbl]) => `<button class="dev-tab-btn ${STATE.devInspectScope === k ? 'active' : ''}" type="button" onclick="STATE.devInspectScope='${k}'; renderDetails();">${esc(lbl)}</button>`).join('')}
+      </div>
+    </div>
+  `;
+}
+
 function renderDetails() {
-  const card = (STATE.payload?.cards || []).find(x => x.id === STATE.activeMetric) || (STATE.payload?.cards || [])[0];
+  const cards = normalizePayloadCards(STATE.payload);
+  const card = cards.find(x => x.id === STATE.activeMetric) || cards[0];
   if (!card) return;
   STATE.activeBucket = normNoActionBucket(STATE.activeBucket || 'all');
 
   const isDev = card.group === 'deviation';
   document.getElementById('detailsTitle').textContent = card.title;
-  document.getElementById('detailsSub').textContent = isDev
-    ? `Target ${card.target_label} · Dev Rate: ${Number(card.dev_pct || 0).toFixed(1)}% (${card.avg_fmt}) · ${STATE.payload.period?.label || ''} · Right-click any case for No Action`
-    : `Target ${card.target_label} · Average: ${card.avg_fmt} · ${STATE.payload.period?.label || ''} · Right-click any case for No Action`;
+  let subHdrTxt = '';
+  if (card.id === 'qc2_handover') {
+    subHdrTxt = `Target ${card.target_label} · Send QC2 average ${card.avg_fmt} · ${STATE.payload.period?.label || ''} · Right-click any case for No Action`;
+  } else if (card.id === 'qc2_controller') {
+    subHdrTxt = `Target ${card.target_label} · Average QC2 duration ${card.avg_fmt} · ${STATE.payload.period?.label || ''} · Right-click any case for No Action`;
+  } else if (isDev) {
+    subHdrTxt = `Company Target ${card.target_label} · Main Deviation: ${Number(card.dev_pct || 0).toFixed(1)}% (${card.avg_fmt}) · ${STATE.payload.period?.label || ''} · Click any number to open in Jira`;
+  } else {
+    subHdrTxt = `Target ${card.target_label} · Average: ${card.avg_fmt} · ${STATE.payload.period?.label || ''} · Right-click any case for No Action`;
+  }
+  document.getElementById('detailsSub').textContent = subHdrTxt;
+
   const ct = document.getElementById('crumbTitle');
   const ca = document.getElementById('crumbAvg');
   if (ct) ct.textContent = card.title;
   if (ca) ca.textContent = isDev ? `${Number(card.dev_pct || 0).toFixed(1)}% (${card.avg_fmt})` : card.avg_fmt;
 
+  const toolbar = document.querySelector('.details-toolbar');
+  const devShell = document.getElementById('devTablesShell');
+  const bdBox = document.getElementById('detailsBreakdown');
+
+  if (card.id === 'quality_deviation') {
+    if (bdBox) bdBox.style.display = 'none';
+    if (toolbar) {
+      document.getElementById('bucketPills').innerHTML = '';
+    }
+    if (devShell) renderQualityDeviationView(card);
+    renderDetailsList();
+    return;
+  }
+
+  if (devShell) { devShell.style.display = 'none'; devShell.innerHTML = ''; }
   const compactLbl = s => String(s || '').replace(/\s*([<>≤≥])\s*/g, '$1').trim();
   const pills = [
     { key: 'all', label: `All (${card.total_count})`, title: `All tracked cases (${card.total_count})`, cls: '' },
@@ -1942,8 +2484,29 @@ function getFilteredCases() {
   const q = (document.getElementById('detailSearch')?.value || '').trim().toLowerCase();
   const bucket = STATE.activeBucket;
   const bd = STATE.breakdownFilter || 'all';
-  const cfg = METRIC_CFG[metric];
 
+  if (metric === 'quality_deviation') {
+    const sc = STATE.devInspectScope || 'deviations';
+    const filtered = cases.filter(c => {
+      const isSub = c && c.team_dev_bucket !== undefined && c.client_dev_bucket === undefined;
+      const b = normNoActionBucket(isSub ? c.qs_dev_bucket : c.client_dev_bucket);
+      if (b === 'none') return false;
+      if (sc === 'no_action') { if (b !== 'no_action') return false; }
+      else if (b === 'no_action') return false;
+      else if (sc === 'main_dev') { if (isSub || b !== 'over') return false; }
+      else if (sc === 'sub_dev') { if (!isSub || !c.is_cpp_dev) return false; }
+      else if (sc === 'deviations') { if (!((!isSub && b === 'over') || (isSub && c.is_cpp_dev))) return false; }
+      if (q) {
+        const hay = `${c.task_id} ${c.subtask_id || ''} ${c.client_tag || ''} ${c.summary || ''} ${c.team || ''} ${c.operator || ''} ${c.quality_controller || ''} ${c.labels || ''} ${c.assessment_points || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    filtered.sort((a, b) => String(b.created_vn || b.created_date_vn || '').localeCompare(String(a.created_vn || a.created_date_vn || '')));
+    return filtered;
+  }
+
+  const cfg = METRIC_CFG[metric];
   const filtered = cases.filter(c => {
     const b = getMetricBucketForCase(c, metric);
     if (b === 'none') return false;
@@ -1987,7 +2550,7 @@ function getFilteredCases() {
 }
 
 function buildNoActionBannerHtml(c, metricId, defaultTitle, defaultDesc) {
-  const cfg = METRIC_CFG[metricId];
+  const cfg = resolveCaseCfg(c, metricId);
   const noteField = cfg ? c[cfg.nKey] : '';
   const atField = cfg ? c[cfg.aKey] : '';
   const reasonField = metricId === 'client_reply' ? (c.reply_no_action_reason || c.no_reply_reason) : (cfg ? c[cfg.rKey] : '');
@@ -2407,7 +2970,7 @@ function renderQc2ControllerCard(c, lv, isCollapsed, idx) {
 }
 
 function renderSubtaskDevCard(c, metricId, isCollapsed, idx) {
-  const b = normNoActionBucket(metricId === 'qs_dev' ? c.qs_dev_bucket : c.team_dev_bucket);
+  const b = normNoActionBucket((metricId === 'qs_dev' || metricId === 'quality_deviation') ? c.qs_dev_bucket : c.team_dev_bucket);
   const badgeLabel = b === 'no_action' ? 'No Action' : (c.is_cpp_dev ? `CPP ${c.cpp}` : (b === 'warning' ? (metricId === 'qs_dev' && c.qc2_skipped_12s ? `Skip ${c.qc2_sec_per_photo ?? 0}s/img` : `Rework/Rej (${c.reject_count || 0})`) : (b === 'within' ? 'Clean' : (c.status || 'Open'))));
   const bodyHtml = b === 'no_action'
     ? `<div class="cdc-body">${buildNoActionBannerHtml(c, metricId, '🚫 No Action', 'Subtask excluded from Deviation KPI.')}</div>`
@@ -2506,6 +3069,10 @@ function renderDetailsList() {
     if (metric === 'fixing_speed') return renderFixingSpeedCard(c, lv, isCollapsed, idx);
     if (metric === 'qc2_handover') return renderQc2HandoverCard(c, lv, isCollapsed, idx);
     if (metric === 'qc2_controller') return renderQc2ControllerCard(c, lv, isCollapsed, idx);
+    if (metric === 'quality_deviation') {
+      const isSub = c && c.team_dev_bucket !== undefined && c.client_dev_bucket === undefined;
+      return isSub ? renderSubtaskDevCard(c, 'quality_deviation', isCollapsed, idx) : renderMainDevCard(c, 'quality_deviation', isCollapsed, idx);
+    }
     if (metric === 'team_dev' || metric === 'qs_dev') return renderSubtaskDevCard(c, metric, isCollapsed, idx);
     if (metric === 'client_dev' || metric === 'dev_labels') return renderMainDevCard(c, metric, isCollapsed, idx);
     return renderClientReplyCard(c, lv, isCollapsed, idx);
@@ -2537,7 +3104,7 @@ function positionContextMenu(menu, x, y) {
 function openCaseContextMenu(caseId, metric, clientX, clientY, noteMode = false) {
   const menu = document.getElementById('caseCtxMenu');
   const c = findCaseById(caseId, metric);
-  const cfg = METRIC_CFG[metric];
+  const cfg = resolveCaseCfg(c, metric);
   if (!menu || !c || !cfg) return;
   _ctxTarget = { caseId, metric };
 
@@ -2867,6 +3434,30 @@ function recomputeLocalCards() {
         subtitle: bd.length && bd[0].dev > 0 ? `${bd[0].label} (${bd[0].dev})` : '0 Dev',
         breakdown: bd,
       });
+    } else if (card.id === 'quality_deviation') {
+      const mOver = countB(mainCases, 'client_dev_bucket', 'over');
+      const mWithin = countB(mainCases, 'client_dev_bucket', 'within');
+      const mOngoing = countB(mainCases, 'client_dev_bucket', 'ongoing');
+      const mNoAct = countB(mainCases, 'client_dev_bucket', 'no_action');
+      const mWarn = countB(mainCases, 'client_dev_bucket', 'warning');
+      const mTot = mOver + mWarn + mWithin + mOngoing;
+      const mPct = mTot > 0 ? Math.round((mOver / mTot) * 1000) / 10 : 0;
+
+      const sCases = subCases.filter(c => normNoActionBucket(c.qs_dev_bucket) !== 'none');
+      const sOver = countB(sCases, 'qs_dev_bucket', 'over');
+      const sNoAct = countB(sCases, 'qs_dev_bucket', 'no_action');
+      const sTot = sCases.filter(c => normNoActionBucket(c.qs_dev_bucket) !== 'no_action').length;
+      const sPct = sTot > 0 ? Math.round((sOver / sTot) * 1000) / 10 : 0;
+
+      Object.assign(card, {
+        dev_pct: mPct, health_score: devPctToHealth(mPct), compliance_pct: mPct,
+        light: mPct <= 1.75 ? 'green' : (mPct <= 3.0 ? 'amber' : 'red'),
+        avg_fmt: `${mOver}/${mTot}`,
+        over_count: mOver, warning_count: sOver, within_count: mWithin, ongoing_count: mOngoing,
+        no_action_count: mNoAct + sNoAct, total_count: mTot,
+        sub_dev_count: sOver, sub_total_count: sTot, sub_dev_pct: sPct,
+        subtitle: `Sub CPP<0: ${sOver}/${sTot} (${sPct}%)`,
+      });
     } else if (card.id === 'dev_labels') {
       const over = countB(mainCases, 'label_dev_bucket', 'over');
       const warn = countB(mainCases, 'label_dev_bucket', 'warning');
@@ -2880,8 +3471,9 @@ function recomputeLocalCards() {
       mainCases.forEach(x => {
         const b = normNoActionBucket(x.label_dev_bucket);
         if (b !== 'over' && b !== 'warning') return;
-        const lbls = (x.labels_arr && x.labels_arr.length) ? x.labels_arr : ['(No Label)'];
+        const lbls = (x.labels_arr && x.labels_arr.length) ? x.labels_arr : [];
         lbls.forEach(l => {
+          if (!l || EXCLUDED_DEV_LABELS.has(l.toLowerCase())) return;
           if (!m[l]) m[l] = { key: l, label: l, dev: 0, total: 0 };
           m[l].dev++; m[l].total++;
         });
@@ -2902,7 +3494,7 @@ function recomputeLocalCards() {
 
 async function submitCaseNoAction(caseId, metric, op = 'set', reasonNote = '') {
   const c = findCaseById(caseId, metric);
-  const cfg = METRIC_CFG[metric];
+  const cfg = resolveCaseCfg(c, metric);
   if (!c || !cfg) return;
 
   const prevBucket = normNoActionBucket(c[cfg.bKey]);
@@ -2912,9 +3504,13 @@ async function submitCaseNoAction(caseId, metric, op = 'set', reasonNote = '') {
     qsB: c.qs_bucket
   };
 
+  const mirrorKey = metric === 'quality_deviation'
+    ? (c.team_dev_bucket !== undefined && c.client_dev_bucket === undefined ? 'qs_dev_bucket' : 'label_dev_bucket')
+    : null;
   if (op === 'set') {
-    if (!c[cfg.origKey]) c[cfg.origKey] = { b: prevBucket, f: prevFmt, r: c[cfg.rKey] || '', qsB: c.qs_bucket };
+    if (!c[cfg.origKey]) c[cfg.origKey] = { b: prevBucket, f: prevFmt, r: c[cfg.rKey] || '', qsB: c.qs_bucket, mb: mirrorKey ? c[mirrorKey] : null };
     c[cfg.bKey] = 'no_action';
+    if (mirrorKey) c[mirrorKey] = 'no_action';
     c[cfg.fKey] = 'No Action';
     if (prevBucket !== 'no_action') {
       c[cfg.rKey] = 'manual';
@@ -2939,6 +3535,9 @@ async function submitCaseNoAction(caseId, metric, op = 'set', reasonNote = '') {
     c[cfg.aKey] = '';
     if (metric === 'client_reply' && orig.qsB && c.qs_bucket === 'none') {
       c.qs_bucket = orig.qsB;
+    }
+    if (mirrorKey && orig.mb) {
+      c[mirrorKey] = orig.mb;
     }
   }
 
