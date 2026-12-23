@@ -12,7 +12,7 @@
 const IS_LOCAL_HOST = /^(localhost|127\.0\.0\.1|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|10\.|169\.254\.)/.test(window.location.hostname || '');
 const GAS_URL = (!IS_LOCAL_HOST && window.ANDON_GAS_URL) ? String(window.ANDON_GAS_URL).trim() : '';
 const API_BASE = window.ANDON_API_BASE || '';
-const APP_BUILD = '20261223-cloud40';
+const APP_BUILD = '20261223-cloud41';
 
 const STATE = {
   mode: 'daily',         // daily | week | month | custom
@@ -207,7 +207,18 @@ const CLIENT_CACHE = new Map();      // key -> { data, ts }
 const INFLIGHT_FETCHES = new Map();  // key -> Promise<data>
 const CLIENT_FRESH_MS = 25000;       // 25s fresh window before silent background refresh
 const SESSION_TTL_MS  = 5 * 60000;   // 5m sessionStorage warm boot on browser refresh
+const SESSION_KEY_PREFIX = `andon_${APP_BUILD}_`;
 let _fetchSeq = 0;
+
+// Purge legacy/previous-build sessionStorage caches immediately so new layouts/schemas load cleanly on first switch
+try {
+  for (let i = sessionStorage.length - 1; i >= 0; i--) {
+    const k = sessionStorage.key(i);
+    if (k && (k.startsWith('andon_v1_') || (k.startsWith('andon_') && !k.startsWith(SESSION_KEY_PREFIX)))) {
+      sessionStorage.removeItem(k);
+    }
+  }
+} catch (_) {}
 
 function periodCacheKey(mode = STATE.mode, start = STATE.customStart, end = STATE.customEnd) {
   return mode === 'custom'
@@ -218,6 +229,7 @@ function periodCacheKey(mode = STATE.mode, start = STATE.customStart, end = STAT
 function buildQueryParams(mode = STATE.mode, start = STATE.customStart, end = STATE.customEnd) {
   const p = new URLSearchParams();
   p.set('mode', mode);
+  p.set('_b', APP_BUILD);
   if (mode === 'custom' && start) {
     p.set('start', start);
     p.set('end', end || vnTodayStr());
@@ -229,7 +241,7 @@ function readCachedPeriod(key) {
   const mem = CLIENT_CACHE.get(key);
   if (mem) return mem;
   try {
-    const raw = sessionStorage.getItem('andon_v1_' + key);
+    const raw = sessionStorage.getItem(SESSION_KEY_PREFIX + key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed && parsed.data && (Date.now() - Number(parsed.ts || 0)) < SESSION_TTL_MS) {
@@ -244,7 +256,7 @@ function writeCachedPeriod(key, data) {
   const entry = { data, ts: Date.now() };
   CLIENT_CACHE.set(key, entry);
   try {
-    sessionStorage.setItem('andon_v1_' + key, JSON.stringify(entry));
+    sessionStorage.setItem(SESSION_KEY_PREFIX + key, JSON.stringify(entry));
   } catch (_) {
     // Ignore storage quota errors (in-memory CLIENT_CACHE still serves instant switches)
   }
@@ -256,7 +268,7 @@ function clearClientPeriodCache() {
   try {
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const k = sessionStorage.key(i);
-      if (k && k.startsWith('andon_v1_')) sessionStorage.removeItem(k);
+      if (k && k.startsWith('andon_')) sessionStorage.removeItem(k);
     }
   } catch (_) {}
 }
@@ -532,19 +544,22 @@ async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
   // Cancel any prior loader modal if user switched period
   if (PERIOD_LOADER.active) finishPeriodLoader(PERIOD_LOADER.seq, false);
 
-  // 1. Stale-While-Revalidate: show cached view IMMEDIATELY (0ms!) with zero Loading popup
+  // 1. Stale-While-Revalidate: show cached view IMMEDIATELY if same build & valid
   const cached = forceNetwork ? null : readCachedPeriod(key);
+  let wasExplicitSwitch = showLoadingNotice;
   if (cached) {
     STATE.payload = cached.data;
     STATE.fetchedAtMs = cached.ts;
     if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
     hideNotice();
     renderAll();
+    updateTopbarDetailsSwap();
     // If still fresh (<25s), skip redundant network call completely!
     if ((Date.now() - cached.ts) < CLIENT_FRESH_MS) {
       return;
     }
-    showLoadingNotice = false; // Refresh silently in background without showing a toast
+    showLoadingNotice = false; // Refresh silently in background without center popup
+    if (wasExplicitSwitch) showNotice(`↻ Refreshing ${mode.toUpperCase()}…`, 'info');
   }
 
   STATE.loading = true;
@@ -553,10 +568,8 @@ async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
   if (useCenterModal) {
     startPeriodLoader(seq, mode, start, end);
   } else if (showLoadingNotice) {
-    // Only show bottom syncing toast for Daily/Week if uncached fetch takes >220ms
-    _loadingToastTimer = setTimeout(() => {
-      if (STATE.loading && seq === _fetchSeq) showNotice(`↻ Loading ${mode.toUpperCase()} data...`, 'info');
-    }, 220);
+    // Immediate feedback on Daily/Week switches so layout transition feels explicit and responsive
+    showNotice(`↻ Loading ${mode.toUpperCase()} data...`, 'info');
   }
   try {
     const progressCb = useCenterModal
@@ -571,7 +584,12 @@ async function fetchAndon(showLoadingNotice = false, forceNetwork = false) {
     if (_loadingToastTimer) { clearTimeout(_loadingToastTimer); _loadingToastTimer = null; }
     hideNotice();
     renderAll();
+    updateTopbarDetailsSwap();
     if (useCenterModal) finishPeriodLoader(seq, true, (data.cases || []).length);
+    else if (wasExplicitSwitch) {
+      showNotice(`✓ ${data.period?.label || mode.toUpperCase()} loaded`, 'ok');
+      setTimeout(() => { if (_fetchSeq === seq) hideNotice(); }, 1400);
+    }
     if (STATE.pendingScrollKey) applyPendingDeepLinkScroll();
   } catch (err) {
     if (seq !== _fetchSeq) return;
@@ -1712,6 +1730,11 @@ function getCardNoActionCount(card) {
 function renderDetailsBreakdown(card) {
   const box = document.getElementById('detailsBreakdown');
   if (!box) return;
+  if (card && card.id === 'qc2_controller') {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
   const rows = Array.isArray(card.breakdown) ? card.breakdown : [];
   if (!rows.length) {
     box.style.display = 'none';
@@ -2678,7 +2701,7 @@ function getFilteredCases() {
       else if (sc === 'sub_dev') { if (!isSub || !c.is_cpp_dev) return false; }
       else if (sc === 'deviations') { if (!((!isSub && b === 'over') || (isSub && c.is_cpp_dev))) return false; }
       if (q) {
-        const hay = `${c.task_id} ${c.subtask_id || ''} ${c.client_tag || ''} ${c.summary || ''} ${c.team || ''} ${c.operator || ''} ${c.quality_controller || ''} ${c.labels || ''} ${c.assessment_points || ''}`.toLowerCase();
+        const hay = `${c.task_id} ${c.subtask_id || ''} ${c.client_tag || ''} ${c.summary || ''} ${c.team || ''} ${c.operator || ''} ${c.quality_controller || ''} ${c.labels || ''} ${c.assessment_points || ''} ${c.client_comment_snippet || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -3105,6 +3128,7 @@ function renderQc2ControllerCard(c, lv, isCollapsed, idx) {
   const curSec = lv.qc2CtrlSec != null ? lv.qc2CtrlSec : c.qc2_ctrl_sec;
   const durFmt = b === 'no_action' ? 'No Action' : (curSec > 0 ? fmtSec(curSec) : '0s');
   const skipBadge = c.qc2_skipped_12s ? `<span class="ai56-chip is-amber">Skipped ${esc(c.qc2_sec_per_photo ?? 0)}s/img</span>` : '';
+  const tempQcChip = c.qc_is_temp ? `<span class="ai56-chip" title="Open task — using current Jira Assignee as temporary Quality Controller until closed">Temp QC</span>` : '';
   const roundsHtml = (c.qc2_rounds || []).map(r => `
     <div class="ai56-round-row">
       <b>Round ${r.n} (${esc(r.to)})</b>
@@ -3118,7 +3142,7 @@ function renderQc2ControllerCard(c, lv, isCollapsed, idx) {
     ? `<div class="cdc-body">${buildNoActionBannerHtml(c, 'qc2_controller', '🚫 No Action', 'Subtask excluded from Quality Controller SOP metrics.')}</div>`
     : `<div class="cdc-body">
          <div class="ai56-kv-grid">
-           <div class="ai56-kv"><div class="ai56-k">Quality Controller</div><div class="ai56-v">${esc(c.quality_controller || 'Unassigned')} (${esc(c.team || 'Other')})</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Quality Controller${c.qc_is_temp ? ' (Temp Assignee)' : ''}</div><div class="ai56-v">${esc(c.quality_controller || 'Unassigned')} (${esc(c.team || 'Other')})</div></div>
            <div class="ai56-kv"><div class="ai56-k">Total QC2 Time (&lt;30m)</div><div class="ai56-v">${esc(durFmt)} (${c.qc2_rounds_count || 0} rounds)</div></div>
            <div class="ai56-kv"><div class="ai56-k">Active QC · Queue Wait</div><div class="ai56-v">${esc(c.qc2_active_fmt || '0s')} active · ${esc(c.qc2_wait_fmt || '0s')} wait</div></div>
            <div class="ai56-kv"><div class="ai56-k">Photos · Speed · Rejects</div><div class="ai56-v">${c.photos_total ?? 0} imgs · ${c.qc2_sec_per_photo != null ? esc(c.qc2_sec_per_photo + 's/img') : '—'} · ${c.reject_count ?? 0} rej</div></div>
@@ -3135,7 +3159,7 @@ function renderQc2ControllerCard(c, lv, isCollapsed, idx) {
             <a class="sub-pill-link" href="${esc(caseSubUrl(c) || caseJiraUrl(c))}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>
             <span class="ai56-chip">${esc(c.team || 'Other')}</span>
             <strong class="cdc-client">${esc(c.quality_controller || 'Unassigned')}</strong>
-            ${skipBadge}
+            ${tempQcChip}${skipBadge}
           </div>
           <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.last_qc2_vn || c.created_vn))} · Op: ${esc(c.operator || '—')} · ${c.photos_total ?? 0} imgs <span class="cdc-head-snip">${esc(c.summary || '')}</span></div>
         </div>
@@ -3150,11 +3174,37 @@ function renderQc2ControllerCard(c, lv, isCollapsed, idx) {
     </div>`;
 }
 
+function buildDevClientCommentHtml(c) {
+  const cmts = Array.isArray(c.client_comments) ? c.client_comments : [];
+  if (cmts.length) {
+    return cmts.map((cc, ci) => `
+      <div class="dev-rej-box">
+        <div class="dev-rej-head">
+          <span>💬 Client Rejection / Comment${cmts.length > 1 ? ` · #${ci + 1}` : ''} (${esc(cc.author || 'Client')})</span>
+          <span style="color:var(--muted);font-weight:600;">${cc.created_vn ? 'VN ' + esc(cc.created_vn) : ''}</span>
+        </div>
+        <div style="font-size:12px;">${formatRichJiraBody(cc.body, c.task_id)}</div>
+      </div>`).join('');
+  }
+  if (c.client_comment_snippet) {
+    return `
+      <div class="dev-rej-box">
+        <div class="dev-rej-head">
+          <span>💬 Client Comment / Rejection Context</span>
+          <span style="color:var(--muted);font-weight:600;">Click 💬 for full thread</span>
+        </div>
+        <div style="font-size:12px;">${formatRichJiraBody(c.client_comment_snippet, c.task_id)}</div>
+      </div>`;
+  }
+  return '';
+}
+
 function renderSubtaskDevCard(c, metricId, isCollapsed, idx) {
   const b = normNoActionBucket((metricId === 'qs_dev' || metricId === 'quality_deviation') ? c.qs_dev_bucket : c.team_dev_bucket);
   const badgeLabel = b === 'no_action' ? 'No Action' : (c.is_cpp_dev ? `CPP ${c.cpp}` : (b === 'warning' ? (metricId === 'qs_dev' && c.qc2_skipped_12s ? `Skip ${c.qc2_sec_per_photo ?? 0}s/img` : `Rework/Rej (${c.reject_count || 0})`) : (b === 'within' ? 'Clean' : (c.status || 'Open'))));
+  const rejBoxHtml = buildDevClientCommentHtml(c);
   const bodyHtml = b === 'no_action'
-    ? `<div class="cdc-body">${buildNoActionBannerHtml(c, metricId, '🚫 No Action', 'Subtask excluded from Deviation KPI.')}</div>`
+    ? `<div class="cdc-body">${buildNoActionBannerHtml(c, metricId, '🚫 No Action', 'Subtask excluded from Deviation KPI.')}${rejBoxHtml}</div>`
     : `<div class="cdc-body">
          <div class="ai56-kv-grid">
            <div class="ai56-kv"><div class="ai56-k">Team · Operator</div><div class="ai56-v">${esc(c.team || 'Other')} · ${esc(c.operator || 'Unassigned')}</div></div>
@@ -3163,6 +3213,7 @@ function renderSubtaskDevCard(c, metricId, isCollapsed, idx) {
            <div class="ai56-kv"><div class="ai56-k">Created (VN) · Client</div><div class="ai56-v">${esc(c.created_vn || c.created_date_vn || '—')} · ${esc(c.client_tag || '—')}</div></div>
          </div>
          <div style="padding:2px 10px 8px;font-size:12px;color:var(--text-2);"><b>Labels:</b> ${esc(c.labels || '—')} · <b>Summary:</b> ${esc(c.summary || '')}</div>
+         ${rejBoxHtml}
        </div>`;
 
   return `
@@ -3176,7 +3227,7 @@ function renderSubtaskDevCard(c, metricId, isCollapsed, idx) {
             <span class="ai56-chip">${esc(c.team || 'Other')}</span>
             <strong class="cdc-client">${esc(metricId === 'qs_dev' ? (c.quality_controller || 'Unassigned') : (c.operator || 'Unassigned'))}</strong>
           </div>
-          <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.created_vn || c.created_date_vn))} · ${metricId === 'qs_dev' ? 'Op: ' + esc(c.operator || '—') : 'QS: ' + esc(c.quality_controller || '—')} · ${esc(c.client_tag || '—')} <span class="cdc-head-snip">${esc(c.labels || c.summary || '')}</span></div>
+          <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.created_vn || c.created_date_vn))} · ${metricId === 'qs_dev' ? 'Op: ' + esc(c.operator || '—') : 'QS: ' + esc(c.quality_controller || '—')} · ${esc(c.client_tag || '—')} ${c.client_comment_snippet ? `<span class="dev-rej-snip">💬 ${esc(c.client_comment_snippet)}</span>` : `<span class="cdc-head-snip">${esc(c.labels || c.summary || '')}</span>`}</div>
         </div>
         <div class="cdc-head-badges">
           ${bucketMetaChip(b, badgeLabel)}
@@ -3194,18 +3245,20 @@ function renderMainDevCard(c, metricId, isCollapsed, idx) {
   const lbls = (c.labels_arr && c.labels_arr.length) ? c.labels_arr : [];
   const badgeLabel = b === 'no_action' ? 'No Action' : (c.is_deviation ? (metricId === 'dev_labels' ? (lbls[0] || 'Missing Label!') : 'Deviation') : (b === 'warning' ? 'Borderline' : (b === 'within' ? 'Clean' : (c.status || 'Open'))));
   const lblChips = lbls.map(l => `<span class="ai56-chip ${c.is_deviation ? 'is-red' : ''}">${esc(l)}</span>`).join('') || `<span class="ai56-chip ${c.is_deviation ? 'is-amber' : ''}">No Label</span>`;
+  const rejBoxHtml = buildDevClientCommentHtml(c);
 
   const bodyHtml = b === 'no_action'
-    ? `<div class="cdc-body">${buildNoActionBannerHtml(c, metricId, '🚫 No Action', 'Main task excluded from Deviation KPI.')}</div>`
+    ? `<div class="cdc-body">${buildNoActionBannerHtml(c, metricId, '🚫 No Action', 'Main task excluded from Deviation KPI.')}${rejBoxHtml}</div>`
     : `<div class="cdc-body">
          <div class="ai56-kv-grid">
-           <div class="ai56-kv"><div class="ai56-k">Client Tag</div><div class="ai56-v">${esc(c.client_tag || 'Other')}</div></div>
+           <div class="ai56-kv"><div class="ai56-k">Client Tag</div><div class="ai56-v">${esc(c.client_tag || 'Unassigned Client')}</div></div>
            <div class="ai56-kv"><div class="ai56-k">Assessment Points</div><div class="ai56-v">${esc(c.assessment_points || 'Unassessed')}</div></div>
            <div class="ai56-kv"><div class="ai56-k">Linked Team / QS</div><div class="ai56-v">${esc(c.team || '—')} · Op: ${esc(c.operator || '—')} · QS: ${esc(c.quality_controller || '—')}</div></div>
            <div class="ai56-kv"><div class="ai56-k">Created (VN) · Status</div><div class="ai56-v">${esc(c.created_vn || c.created_date_vn || '—')} · ${esc(c.status || '')}</div></div>
          </div>
          <div class="ai56-lbl-row">${lblChips}</div>
-         <div style="padding:0 10px 8px;font-size:12px;color:var(--text-2);">${esc(c.summary || '')}</div>
+         ${rejBoxHtml}
+         <div style="padding:0 10px 8px;font-size:12px;color:var(--text-2);"><b>Summary:</b> ${esc(c.summary || '')}</div>
        </div>`;
 
   return `
@@ -3216,9 +3269,9 @@ function renderMainDevCard(c, metricId, isCollapsed, idx) {
             <span class="case-num">#${idx}</span>
             <a class="task-pill-link" href="${esc(caseJiraUrl(c))}" target="_blank" onclick="event.stopPropagation()">📋 ${esc(c.task_id)} ↗</a>
             ${c.subtask_id && c.subtask_id !== '—' ? `<a class="sub-pill-link" href="${esc(caseSubUrl(c))}" target="_blank" onclick="event.stopPropagation()">↳ ${esc(c.subtask_id)} ↗</a>` : ''}
-            <strong class="cdc-client">${esc(c.client_tag || 'Other')}</strong>
+            <strong class="cdc-client">${esc(c.client_tag || 'Unassigned Client')}</strong>
           </div>
-          <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.created_vn || c.created_date_vn))} · ${esc(c.assessment_points || 'Unassessed')} · ${c.team ? esc(c.team) + ' · ' : ''}<span class="cdc-head-snip">${esc(lbls.join(', ') || c.summary || '')}</span></div>
+          <div class="cdc-head-sub">VN ${esc(shortVnStamp(c.created_vn || c.created_date_vn))} · ${esc(c.assessment_points || 'Unassessed')} · ${c.team ? esc(c.team) + ' · ' : ''}${lbls.length ? esc(lbls.join(', ')) + ' · ' : ''}${c.client_comment_snippet ? `<span class="dev-rej-snip">💬 ${esc(c.client_comment_snippet)}</span>` : `<span class="cdc-head-snip">${esc(c.summary || '')}</span>`}</div>
         </div>
         <div class="cdc-head-badges">
           ${bucketMetaChip(b, badgeLabel)}

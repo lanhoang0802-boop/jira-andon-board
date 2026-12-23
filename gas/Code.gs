@@ -949,8 +949,8 @@ function getCachedAndonPayload_(mode, startArg, endArg, autoFetch) {
   var period = resolvePeriodDates_(mode, startArg, endArg);
   var ver = getCacheVersion_();
   var suffix = '_' + mode + '_' + period.start + '_' + period.end;
-  var cacheKey = 'ap_' + ver + suffix;
-  var staleKey = 'ap_stale' + suffix;
+  var cacheKey = 'ap_v19_' + ver + suffix;
+  var staleKey = 'ap_v19_stale' + suffix;
 
   // 1. Fast path: straight from Google RAM in ~0.08s (ZERO Google Sheet reads!)
   var hit = cacheGetChunkedJson_(cacheKey);
@@ -2492,8 +2492,8 @@ function syncRecentDelta_(lookbackMin) {
       var warmDaily = buildAndonPayload_('daily', null, null, false);
       warmDaily.from_ram_cache = false;
       var suffixD = '_daily_' + todayP.start + '_' + todayP.end;
-      cachePutChunkedJson_('ap_' + newVer + suffixD, warmDaily, 360);
-      cachePutChunkedJson_('ap_stale' + suffixD, warmDaily, 3600);
+      cachePutChunkedJson_('ap_v19_' + newVer + suffixD, warmDaily, 360);
+      cachePutChunkedJson_('ap_v19_stale' + suffixD, warmDaily, 3600);
       CacheService.getScriptCache().put('andon_data_ver', newVer, 21600);
     } catch (eWarm) {
       bumpCacheVersion_();
@@ -3009,6 +3009,35 @@ function isMainAssessmentBorderline_(assessStr) {
   return low.indexOf('borderline') >= 0 || low.indexOf('correction') >= 0;
 }
 
+function pickClientRejectionComments_(mObj) {
+  var cmts = (mObj && Array.isArray(mObj.comments)) ? mObj.comments : [];
+  var clientCmts = [];
+  for (var i = 0; i < cmts.length; i++) {
+    var c = cmts[i];
+    if (!c) continue;
+    var cat = c.category || classifyCommentOrigin_(c.author, c.body || '', c.jsd_public).cat;
+    if (cat === 'CLIENT') {
+      var body = String(c.body || '').trim();
+      if (!body) continue;
+      clientCmts.push({
+        author: String(c.author || ''),
+        created_vn: String(c.created_vn || ''),
+        created_oslo: String(c.created_oslo || ''),
+        body: body.slice(0, 900)
+      });
+    }
+  }
+  if (!clientCmts.length) return { snippet: '', comments: [] };
+  var nonQty = clientCmts.filter(function(x) {
+    return !/^\s*(?:\d+\s*(?:basic|hdr|credit|credits|photo|photos|img|images|pic|pics|dusk|fp)\b[\s\n,]*)+$/i.test(x.body);
+  });
+  var pool = nonQty.length ? nonQty : clientCmts;
+  var best = pool[pool.length - 1];
+  var snip = best.body.replace(/\s+/g, ' ').trim().slice(0, 260);
+  var outList = pool.slice(-4);
+  return { snippet: snip, comments: outList };
+}
+
 function fmtSignedLead_(gapSec) {
   if (gapSec === null || gapSec === undefined || isNaN(gapSec)) return '—';
   if (gapSec >= 0) return fmtDuration_(gapSec) + ' before DL';
@@ -3026,8 +3055,10 @@ function analyzeSubtaskForAi56_(sObj, refNow) {
   var resVn = resDt ? fmtDualTimes_(resDt).vn : '';
 
   var opRaw = String(sObj.responsible_operator || '').trim();
-  var qcRaw = String(sObj.quality_controller || '').trim();
-  var team = resolveProductionTeam_(opRaw, qcRaw, sObj.summary || '');
+  var qcConfirmedRaw = String(sObj.quality_controller || '').trim();
+  var qcRaw = qcConfirmedRaw;
+  var curAssigneeRaw = String(sObj.assignee || '').trim();
+  var team = resolveProductionTeam_(opRaw, qcRaw || curAssigneeRaw, sObj.summary || '');
   var photosTot = sumSubtaskPhotos_(sObj);
   var cppVal = parseCppFloat_(sObj.cpp, sObj.cpp_num_fallback);
   var isCppDev = (cppVal !== null && cppVal < 0);
@@ -3134,6 +3165,16 @@ function analyzeSubtaskForAi56_(sObj, refNow) {
     }
   }
 
+  // Temporary Quality Controller: if subtask isn't closed yet and Quality Controller field is blank, use current Jira Assignee
+  var qcIsTemp = false;
+  var isClosedSubNow = /^(Closed|Done|Resolved|Cancelled)$/i.test(curStatus);
+  if (!qcRaw && !isClosedSubNow && curAssigneeRaw && !botRe.test(curAssigneeRaw) &&
+      (isInQc2Now || qc2Rounds.length > 0) &&
+      (curAssigneeRaw !== opRaw || /\b(?:QS|OJS|QC)\b/i.test(curAssigneeRaw))) {
+    qcRaw = curAssigneeRaw;
+    qcIsTemp = true;
+  }
+
   var effQc2Sec = Math.max(maxRoundSec, totalQc2Sec, liveQc2Sec);
   var effActiveSec = totalActiveQcSec + liveActiveQcSec;
   var effWaitSec = totalQueueWaitSec + liveQueueWaitSec;
@@ -3146,7 +3187,8 @@ function analyzeSubtaskForAi56_(sObj, refNow) {
   return {
     dlDt: dlDt, dlVn: dlVn, crDt: crDt, crVn: crVn, resVn: resVn,
     opRaw: opRaw, opClean: opRaw ? cleanOperatorShortName_(opRaw) : 'Unassigned',
-    qcRaw: qcRaw, qcClean: qcRaw ? cleanOperatorShortName_(qcRaw) : 'Unassigned',
+    qcConfirmedRaw: qcConfirmedRaw,
+    qcRaw: qcRaw, qcClean: qcRaw ? cleanOperatorShortName_(qcRaw) : 'Unassigned', qcIsTemp: qcIsTemp,
     team: team, photosTot: photosTot, cppVal: cppVal, isCppDev: isCppDev,
     firstQc2Dt: firstQc2Dt, firstQc2Vn: firstQc2Vn,
     lastQc2Dt: lastQc2Dt, lastQc2Vn: lastQc2Vn,
@@ -3805,8 +3847,8 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     }
 
     var bQsDev = 'none', qsdNoActReason = '', qsdNoActNote = '', qsdNoActAt = '', qsdPrevB = '', qsdPrevFmt = '';
-    if (inCreated && az.opRaw && az.qcRaw) {
-      addRosterRaw_(az.team, az.opRaw, az.qcClean, az.qcRaw);
+    if (inCreated && az.opRaw && az.qcConfirmedRaw) {
+      addRosterRaw_(az.team, az.opRaw, cleanOperatorShortName_(az.qcConfirmedRaw), az.qcConfirmedRaw);
       if (az.isCppDev) bQsDev = 'over';
       else if (az.isSkipped12s || az.rejectTotal > 0) bQsDev = 'warning';
       else if (isClosedSub || az.qc2Rounds.length > 0) bQsDev = 'within';
@@ -3845,6 +3887,11 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
       team_dev_bucket: bTeam,
       qs_dev_bucket: bQsDev
     };
+    if (az.qcIsTemp) scObj.qc_is_temp = true;
+    if (isFlagged && parentMain && (bTeam === 'over' || bTeam === 'no_action' || bQsDev === 'over' || bQsDev === 'no_action')) {
+      var subParentRej = pickClientRejectionComments_(parentMain);
+      if (subParentRej.snippet) scObj.client_comment_snippet = subParentRej.snippet;
+    }
     if (subR.labels) scObj.labels = subR.labels;
     if (az.cppVal !== null) scObj.cpp = az.cppVal;
     if (az.isCppDev) scObj.is_cpp_dev = true;
@@ -3968,6 +4015,11 @@ function buildAndonPayload_(mode, startArg, endArg, autoFetch) {
     if (linkedOp) mcObj.operator = linkedOp;
     if (linkedQs) mcObj.quality_controller = linkedQs;
     if (mCrVn) mcObj.created_vn = mCrVn;
+    if (mFlag) {
+      var cliRej = pickClientRejectionComments_(m2);
+      if (cliRej.snippet) mcObj.client_comment_snippet = cliRej.snippet;
+      if (cliRej.comments.length) mcObj.client_comments = cliRej.comments;
+    }
     if (cliNoActReason) { mcObj.client_dev_no_action_reason = cliNoActReason; mcObj.client_dev_no_action_note = cliNoActNote; mcObj.client_dev_no_action_at_vn = cliNoActAt; mcObj.client_dev_prev_bucket = cliPrevB; mcObj.client_dev_prev_fmt = cliPrevFmt; }
     if (lblNoActReason) { mcObj.label_dev_no_action_reason = lblNoActReason; mcObj.label_dev_no_action_note = lblNoActNote; mcObj.label_dev_no_action_at_vn = lblNoActAt; mcObj.label_dev_prev_bucket = lblPrevB; mcObj.label_dev_prev_fmt = lblPrevFmt; }
     mainCases.push(mcObj);
