@@ -12,6 +12,7 @@
 const IS_LOCAL_HOST = /^(localhost|127\.0\.0\.1|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|10\.|169\.254\.)/.test(window.location.hostname || '');
 const GAS_URL = (!IS_LOCAL_HOST && window.ANDON_GAS_URL) ? String(window.ANDON_GAS_URL).trim() : '';
 const API_BASE = window.ANDON_API_BASE || '';
+const APP_BUILD = '20261223-cloud39';
 
 const STATE = {
   mode: 'daily',         // daily | week | month | custom
@@ -3890,6 +3891,29 @@ function updateTopbarDetailsSwap() {
   updateTopbarHeightVar();
 }
 
+let _lastBuildCheckMs = 0;
+async function checkLatestBuildAndAutoUpdate() {
+  if (IS_LOCAL_HOST || !GAS_URL) return;
+  const now = Date.now();
+  if ((now - _lastBuildCheckMs) < 45000) return;
+  _lastBuildCheckMs = now;
+  try {
+    const res = await fetch(`./version.json?_=${now}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const latest = String(data?.build || '').trim();
+    if (!latest || latest === APP_BUILD) return;
+    try {
+      if (sessionStorage.getItem('andon_auto_reloaded') === latest) return;
+      sessionStorage.setItem('andon_auto_reloaded', latest);
+    } catch (_) {}
+    showNotice('↻ New board update detected — refreshing...', 'warn');
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set('_v', latest);
+    setTimeout(() => window.location.replace(nextUrl.toString()), 250);
+  } catch (_) {}
+}
+
 function scheduleNextPoll() {
   if (_pollTimer) clearTimeout(_pollTimer);
   const baseMs = GAS_URL ? 30000 : 20000;
@@ -3900,6 +3924,7 @@ function scheduleNextPoll() {
   updateRefreshCountdown();
   _pollTimer = setTimeout(async () => {
     if (!document.hidden) {
+      checkLatestBuildAndAutoUpdate();
       await fetchAndon(false, true);
       if (STATE.payload && !_consecutivePollErrs) {
         const { age } = getEffectiveLiveSync();
@@ -3957,6 +3982,7 @@ updateTopbarHeightVar();
 bindImageAttachmentPreviewEvents();
 bindCaseContextMenuHandlers();
 updateClocks();
+checkLatestBuildAndAutoUpdate();
 if (!applyRouteFromHash(true)) {
   syncUrlHash(false);
 }
